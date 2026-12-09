@@ -6,6 +6,7 @@
   let currentRun = null;
   let baselineHtml = "";
   let polishedHtml = "";
+  let exportedNextjs = "";
   let selectedFile = null;
   let selectedAuditImage = null;
 
@@ -293,6 +294,11 @@
       $("blueprint-wrap").classList.add("hidden");
     }
     $("html-code").textContent = polishedHtml || baselineHtml || "No HTML generated yet — click 'Revise Automatically with AI' to generate revised HTML from this screenshot.";
+    exportedNextjs = "";
+    $("nextjs-code").classList.add("hidden");
+    $("copy-nextjs-btn").classList.add("hidden");
+    $("dl-nextjs-btn").classList.add("hidden");
+    $("export-nextjs-btn").disabled = !(polishedHtml || baselineHtml);
   }
 
   function downloadHtml(filename, content) {
@@ -485,6 +491,37 @@
   $("dl-baseline-btn").addEventListener("click", () => downloadHtml("baseline.html", baselineHtml));
   $("copy-polished-btn").addEventListener("click", (e) => copyHtml(e.currentTarget, polishedHtml));
   $("dl-polished-btn").addEventListener("click", () => downloadHtml("polished.html", polishedHtml));
+
+  $("export-nextjs-btn").addEventListener("click", async () => {
+    clearError();
+    if (!currentRun) return;
+    const refiner = getRefinerProvider();
+    const provider = (refiner.base_url && refiner.model) ? refiner : getBaseProvider();
+    const btn = $("export-nextjs-btn");
+    btn.disabled = true;
+    btn.textContent = "Converting to Next.js...";
+    try {
+      const res = await fetch(`/api/runs/${currentRun.run_id}/export`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target: "nextjs", provider_config: provider }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Export to Next.js failed");
+      exportedNextjs = data.code;
+      $("nextjs-code").textContent = exportedNextjs;
+      $("nextjs-code").classList.remove("hidden");
+      $("copy-nextjs-btn").classList.remove("hidden");
+      $("dl-nextjs-btn").classList.remove("hidden");
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Convert to Next.js (.tsx)";
+    }
+  });
+  $("copy-nextjs-btn").addEventListener("click", (e) => copyHtml(e.currentTarget, exportedNextjs));
+  $("dl-nextjs-btn").addEventListener("click", () => downloadHtml("page.tsx", exportedNextjs));
 
   loadHealth();
 })();

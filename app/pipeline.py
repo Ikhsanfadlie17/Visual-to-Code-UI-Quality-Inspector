@@ -341,3 +341,63 @@ async def run_polish_pipeline(
     )
     store.save_run(run)
     return run
+
+
+EXPORT_TARGETS: dict[str, dict[str, str]] = {
+    "nextjs": {
+        "name": "Next.js (App Router TSX)",
+        "filename": "page.tsx",
+        "artifact": "export_nextjs.tsx",
+    }
+}
+
+
+async def export_run_code(
+    run_id: str,
+    target: str,
+    provider: ProviderConfig,
+    store: RunStore,
+    llm: LLMClient,
+) -> dict:
+    if target not in EXPORT_TARGETS:
+        raise ValueError(f"Unsupported export target: {target!r}. Supported: {list(EXPORT_TARGETS)}")
+
+    run = store.load_run(run_id)
+    source_file = (run.polished.html_file if run.polished else None) or run.baseline.html_file
+    if not source_file:
+        raise ValueError("No HTML exists for this run yet. Click 'Revise Automatically with AI' first.")
+
+    source_html = store.resolve_artifact(run_id, source_file).read_text(encoding="utf-8")
+    meta = EXPORT_TARGETS[target]
+
+    t0 = time.perf_counter()
+    system_prompt = (
+        "You are a Senior Next.js & TypeScript Frontend Engineer. Convert a verified standalone HTML + Tailwind CSS "
+        "page into a clean, idiomatic Next.js App Router Client Component (`page.tsx`). Return ONLY valid TSX code."
+    )
+    user_prompt = (
+        "Convert the following HTML page into a single Next.js App Router file (`app/page.tsx`):\n"
+        "- Start with `\"use client\";` at line 1.\n"
+        "- Use TypeScript with strict props/state types and `export default function DashboardPage()`.\n"
+        "- Preserve ALL Tailwind classes, layout structure, visual styling, SVG icons, WCAG contrast, and ARIA labels.\n"
+        "- Convert interactive toggles/menus (e.g., Tahun/Bulan, sidebar navigation) into React `useState`.\n"
+        "- If Chart.js `<canvas>` charts exist, initialize and clean them up (`chart.destroy()`) inside `useEffect` "
+        "using `import Chart from \"chart.js/auto\";` and `useRef<HTMLCanvasElement | null>(null)`.\n"
+        "- Do NOT use `dangerouslySetInnerHTML` or external `<script>` tags.\n\n"
+        f"Source HTML ({source_file}):\n{source_html}"
+    )
+
+    code = await llm.chat_code(provider=provider, system_prompt=system_prompt, user_prompt=user_prompt, temperature=0.15)
+    store.save_text(run_id, meta["artifact"], code)
+
+    return {
+        "run_id": run_id,
+        "target": target,
+        "name": meta["name"],
+        "filename": meta["filename"],
+        "artifact": meta["artifact"],
+        "source_html": source_file,
+        "code": code,
+        "provider": provider.to_summary().model_dump(),
+        "latency_ms": int((time.perf_counter() - t0) * 1000),
+    }

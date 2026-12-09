@@ -11,7 +11,9 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app.llm import LLMClient, LLMError
 from app.pipeline import (
+    EXPORT_TARGETS,
     STYLE_PRESETS,
+    export_run_code,
     run_audit_image_pipeline,
     run_audit_pipeline,
     run_baseline_pipeline,
@@ -41,6 +43,19 @@ class PolishRequest(BaseModel):
     inspector_provider_config: ProviderConfig | None = None
     style_preset: str = "clean_saas"
     extra_instructions: str = Field(default="", max_length=2000)
+
+
+class ExportRequest(BaseModel):
+    target: str = "nextjs"
+    provider_config: ProviderConfig | None = None
+
+
+def _apply_env_refiner_key(cfg: ProviderConfig) -> ProviderConfig:
+    env_url = os.getenv("REFINER_BASE_URL", "").strip().rstrip("/")
+    env_key = os.getenv("REFINER_API_KEY", "").strip()
+    if not cfg.api_key and env_url and env_key and cfg.base_url.strip().rstrip("/") == env_url:
+        return cfg.model_copy(update={"api_key": env_key})
+    return cfg
 
 
 def _default_provider() -> ProviderConfig:
@@ -158,17 +173,7 @@ def create_app(store: RunStore | None = None, llm: LLMClient | None = None) -> F
     @app.post("/api/runs/{run_id}/polish", response_model=RunResult)
     async def polish_run(run_id: str, payload: PolishRequest) -> RunResult:
         inspector_cfg = payload.inspector_provider_config or _default_provider()
-        refiner_cfg = payload.refiner_provider_config
-        # Fall back to env REFINER_API_KEY only when user left api_key blank for the configured REFINER_BASE_URL
-        env_refiner_url = os.getenv("REFINER_BASE_URL", "").strip().rstrip("/")
-        env_refiner_key = os.getenv("REFINER_API_KEY", "").strip()
-        if (
-            not refiner_cfg.api_key
-            and env_refiner_url
-            and env_refiner_key
-            and refiner_cfg.base_url.strip().rstrip("/") == env_refiner_url
-        ):
-            refiner_cfg = refiner_cfg.model_copy(update={"api_key": env_refiner_key})
+        refiner_cfg = _apply_env_refiner_key(payload.refiner_provider_config)
         try:
             return await run_polish_pipeline(
                 run_id=run_id,
@@ -176,6 +181,24 @@ def create_app(store: RunStore | None = None, llm: LLMClient | None = None) -> F
                 inspector_provider=inspector_cfg,
                 style_preset=payload.style_preset,
                 extra_instructions=payload.extra_instructions,
+                store=run_store,
+                llm=llm_client,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except LLMError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    @app.post("/api/runs/{run_id}/export")
+    async def export_run(run_id: str, payload: ExportRequest) -> dict:
+        cfg = _apply_env_refiner_key(payload.provider_config) if payload.provider_config else _default_provider()
+        try:
+            return await export_run_code(
+                run_id=run_id,
+                target=payload.target,
+                provider=cfg,
                 store=run_store,
                 llm=llm_client,
             )

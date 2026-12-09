@@ -18,6 +18,7 @@ T = TypeVar("T", bound=BaseModel)
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
 _FENCE_BLOCK_RE = re.compile(r"```(?:html)?\s*(.*?)(?:```|$)", re.DOTALL | re.IGNORECASE)
+_CODE_FENCE_RE = re.compile(r"```(?:[a-zA-Z0-9_-]+)?\s*\n(.*?)(?:\n```|$)", re.DOTALL)
 _DOCTYPE_FULL_RE = re.compile(r"<!DOCTYPE\s+html.*</html>", re.DOTALL | re.IGNORECASE)
 _HTML_FULL_RE = re.compile(r"<html\b.*</html>", re.DOTALL | re.IGNORECASE)
 _DOCTYPE_START_RE = re.compile(r"<!DOCTYPE\s+html", re.IGNORECASE)
@@ -113,6 +114,15 @@ def extract_html_document(raw: str) -> str:
 
     preview = cleaned[:160].replace("\n", " ")
     raise ValueError(f"No HTML document found in model output (preview: {preview!r})")
+
+
+def extract_code_block(raw: str) -> str:
+    cleaned = _THINK_RE.sub("", raw or "").strip()
+    m = _CODE_FENCE_RE.search(cleaned)
+    code = m.group(1).strip() if m else cleaned
+    if not code:
+        raise ValueError("Model returned empty code output")
+    return code
 
 
 def _build_messages(system_prompt: str, user_prompt: str, images: list[str] | None) -> list[dict]:
@@ -296,3 +306,20 @@ class LLMClient:
             return extract_html_document(raw), used_vision
         except ValueError as exc:
             raise LLMError(f"Model did not return a valid HTML document: {exc}", status_code=502) from exc
+
+    async def chat_code(
+        self,
+        provider: ProviderConfig,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.2,
+    ) -> str:
+        messages = _build_messages(system_prompt, user_prompt, None)
+        try:
+            raw = await self._complete(provider, messages, temperature)
+        except BadRequestError as exc:
+            raise LLMError(f"Provider rejected code export request ({provider.model}): {exc}", status_code=502) from exc
+        try:
+            return extract_code_block(raw)
+        except ValueError as exc:
+            raise LLMError(f"Model did not return valid code: {exc}", status_code=502) from exc

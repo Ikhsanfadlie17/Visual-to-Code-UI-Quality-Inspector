@@ -4,7 +4,9 @@ from pathlib import Path
 from PIL import Image
 
 from app.pipeline import (
+    EXPORT_TARGETS,
     STYLE_PRESETS,
+    export_run_code,
     run_audit_image_pipeline,
     run_audit_pipeline,
     run_baseline_pipeline,
@@ -121,3 +123,31 @@ def test_audit_image_and_revise_from_screenshot_pipeline(tmp_path: Path):
     assert (tmp_path / audited.run_id / "polished.html").exists()
     assert revised.polished.report.mobile_screenshot == "polished_mobile.png"
     assert "sk-img" not in (tmp_path / audited.run_id / "run.json").read_text(encoding="utf-8")
+
+
+def test_export_run_to_nextjs_uses_polished_when_present(tmp_path: Path):
+    store = RunStore(tmp_path)
+
+    class _ExportLLM(_FakeLLM):
+        def __init__(self):
+            super().__init__()
+            self.export_prompts: list[str] = []
+
+        async def chat_code(self, provider, system_prompt, user_prompt, temperature=0.2):
+            self.export_prompts.append(user_prompt)
+            return '"use client";\nexport default function Page() { return <main>Polished</main>; }'
+
+    llm = _ExportLLM()
+    base_cfg = ProviderConfig(base_url="http://localhost:11434/v1", model="qwen3.5:9b")
+    ref_cfg = ProviderConfig(base_url="https://api.other/v1", model="gemini-2.5-flash", api_key="sk-exp")
+
+    run = asyncio.run(run_baseline_pipeline(_sketch_bytes(), "Sales", base_cfg, store, llm))
+    asyncio.run(run_polish_pipeline(run.run_id, ref_cfg, base_cfg, "clean_saas", "", store, llm))
+    exported = asyncio.run(export_run_code(run.run_id, "nextjs", ref_cfg, store, llm))
+
+    assert "nextjs" in EXPORT_TARGETS
+    assert exported["filename"] == "page.tsx"
+    assert '"use client"' in exported["code"]
+    assert "Polished" in llm.export_prompts[-1]
+    assert (tmp_path / run.run_id / "export_nextjs.tsx").exists()
+    assert "sk-exp" not in str(exported)

@@ -40,6 +40,9 @@ class _StubLLM:
             True,
         )
 
+    async def chat_code(self, provider, system_prompt, user_prompt, temperature=0.2):
+        return '"use client";\nexport default function Page() { return <div>OK</div>; }'
+
 
 def test_api_upload_validation_run_flow_and_path_traversal(tmp_path: Path):
     client = TestClient(create_app(store=RunStore(tmp_path), llm=_StubLLM()))
@@ -176,3 +179,18 @@ def test_api_audit_image_endpoint_and_revise(tmp_path: Path):
     assert rev.status_code == 200
     assert rev.json()["polished"]["html_file"] == "polished.html"
     assert "sk-s" not in json.dumps(rev.json())
+
+    exp = client.post(
+        f"/api/runs/{body['run_id']}/export",
+        json={
+            "target": "nextjs",
+            "provider_config": {"base_url": "https://api.example/v1", "model": "gemini", "api_key": "sk-ex"},
+        },
+    )
+    assert exp.status_code == 200
+    assert exp.json()["filename"] == "page.tsx"
+    assert '"use client"' in exp.json()["code"]
+    assert "sk-ex" not in json.dumps(exp.json())
+
+    bad_target = client.post(f"/api/runs/{body['run_id']}/export", json={"target": "unknown"})
+    assert bad_target.status_code == 400
