@@ -138,9 +138,16 @@ def create_app(store: RunStore | None = None, llm: LLMClient | None = None) -> F
     async def polish_run(run_id: str, payload: PolishRequest) -> RunResult:
         inspector_cfg = payload.inspector_provider_config or _default_provider()
         refiner_cfg = payload.refiner_provider_config
-        # Fall back to env REFINER_API_KEY only when user left api_key blank for external endpoint
-        if not refiner_cfg.api_key and os.getenv("REFINER_API_KEY"):
-            refiner_cfg = refiner_cfg.model_copy(update={"api_key": os.getenv("REFINER_API_KEY", "")})
+        # Fall back to env REFINER_API_KEY only when user left api_key blank for the configured REFINER_BASE_URL
+        env_refiner_url = os.getenv("REFINER_BASE_URL", "").strip().rstrip("/")
+        env_refiner_key = os.getenv("REFINER_API_KEY", "").strip()
+        if (
+            not refiner_cfg.api_key
+            and env_refiner_url
+            and env_refiner_key
+            and refiner_cfg.base_url.strip().rstrip("/") == env_refiner_url
+        ):
+            refiner_cfg = refiner_cfg.model_copy(update={"api_key": env_refiner_key})
         try:
             return await run_polish_pipeline(
                 run_id=run_id,

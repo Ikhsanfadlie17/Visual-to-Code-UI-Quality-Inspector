@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from app.llm import (
     LLMClient,
+    LLMError,
     extract_html_document,
     extract_json_text,
     resize_image_to_data_url,
@@ -81,3 +82,23 @@ def test_chat_html_falls_back_to_text_only_on_http_400(monkeypatch):
         )
     )
     assert "Polished" in html and used_vision is False and len(calls) == 2
+
+
+def test_chat_html_wraps_fallback_bad_request_as_llm_error(monkeypatch):
+    async def always_400(self, provider, messages, temperature):
+        req = httpx.Request("POST", "http://example.com/v1/chat/completions")
+        resp = httpx.Response(400, request=req)
+        raise BadRequestError("bad request", response=resp, body=None)
+
+    monkeypatch.setattr(LLMClient, "_complete", always_400)
+    with pytest.raises(LLMError) as exc_info:
+        asyncio.run(
+            LLMClient().chat_html(
+                ProviderConfig(base_url="http://example.com/v1", model="coder"),
+                "sys",
+                "usr",
+                images=["data:image/jpeg;base64,AAA"],
+                allow_text_fallback=True,
+            )
+        )
+    assert exc_info.value.status_code == 502

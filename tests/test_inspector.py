@@ -97,3 +97,25 @@ def test_playwright_audit_mode_without_blueprint_returns_recommendations(tmp_pat
     assert report.mobile_overflow is False
     assert report.accessibility_score == 35
     assert report.layout_score == 35
+
+
+def test_playwright_inspect_works_under_selector_event_loop(tmp_path: Path):
+    html = '<!DOCTYPE html><html><body style="background:#0F172A;color:#F8FAFC"><p>Hello</p></body></html>'
+    loop = asyncio.SelectorEventLoop()
+    try:
+        report = loop.run_until_complete(
+            inspect_html(
+                html=html,
+                blueprint=None,
+                sketch_data_url=None,
+                run_dir=tmp_path,
+                prefix="sel",
+                judge_provider=ProviderConfig(base_url="http://localhost:11434/v1", model="q"),
+                llm=LLMClient(),
+                skip_vlm=True,
+            )
+        )
+    finally:
+        loop.close()
+    assert report.total_score == 100
+    assert (tmp_path / "sel_desktop.png").exists()

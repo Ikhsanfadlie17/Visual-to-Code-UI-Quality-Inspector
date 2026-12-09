@@ -104,3 +104,46 @@ def test_api_audit_existing_html_endpoint(tmp_path: Path):
     data = res.json()
     assert data["mode"] == "audit"
     assert len(data["baseline"]["report"]["recommendations"]) > 0
+
+
+def test_polish_only_uses_env_refiner_key_for_matching_refiner_base_url(tmp_path: Path, monkeypatch):
+    seen_keys: list[tuple[str, str]] = []
+
+    class _KeyCaptureLLM(_StubLLM):
+        async def chat_html(self, provider, system_prompt, user_prompt, images=None, temperature=0.3, allow_text_fallback=False):
+            seen_keys.append((provider.base_url, provider.api_key))
+            return await super().chat_html(provider, system_prompt, user_prompt, images, temperature, allow_text_fallback)
+
+    monkeypatch.setenv("REFINER_BASE_URL", "https://api.trusted/v1")
+    monkeypatch.setenv("REFINER_API_KEY", "sk-env-secret")
+
+    client = TestClient(create_app(store=RunStore(tmp_path), llm=_KeyCaptureLLM()))
+    audit = client.post(
+        "/api/runs/audit",
+        json={"html": '<!DOCTYPE html><html><body style="background:#fff;color:#111"><p>Hi</p></body></html>'},
+    )
+    run_id = audit.json()["run_id"]
+
+    # Blank key to local Ollama must NOT receive REFINER_API_KEY
+    r1 = client.post(
+        f"/api/runs/{run_id}/polish",
+        json={"refiner_provider_config": {"base_url": "http://localhost:11434/v1", "model": "q", "api_key": ""}},
+    )
+    assert r1.status_code == 200
+    assert seen_keys[-1] == ("http://localhost:11434/v1", "")
+
+    # Blank key to matching REFINER_BASE_URL DOES receive REFINER_API_KEY
+    r2 = client.post(
+        f"/api/runs/{run_id}/polish",
+        json={"refiner_provider_config": {"base_url": "https://api.trusted/v1/", "model": "m", "api_key": ""}},
+    )
+    assert r2.status_code == 200
+    assert seen_keys[-1] == ("https://api.trusted/v1/", "sk-env-secret")
+
+
+def test_studio_ui_desktop_preview_width_and_keyboard_a11y():
+    html = Path("static/index.html").read_text(encoding="utf-8")
+    js = Path("static/app.js").read_text(encoding="utf-8")
+    assert '"1440px"' in js
+    assert "focus-within:outline" in html
+    assert 'data-view="preview" role="tab"' in html

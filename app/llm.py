@@ -154,7 +154,13 @@ class LLMClient:
         except BadRequestError as exc:
             if allow_text_fallback and use_images:
                 used_vision = False
-                raw = await self._complete(provider, _build_messages(system_prompt, user_prompt, None), temperature)
+                try:
+                    raw = await self._complete(provider, _build_messages(system_prompt, user_prompt, None), temperature)
+                except BadRequestError as exc2:
+                    raise LLMError(
+                        f"Provider rejected HTML fallback request ({provider.model}): {exc2}",
+                        status_code=502,
+                    ) from exc2
             else:
                 raise LLMError(f"Provider rejected HTML request ({provider.model}): {exc}", status_code=502) from exc
         try:

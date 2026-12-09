@@ -1,7 +1,8 @@
+import asyncio
 from pathlib import Path
 
-from playwright.async_api import TimeoutError as PlaywrightTimeoutError
-from playwright.async_api import async_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+from playwright.sync_api import sync_playwright
 
 from app.llm import LLMClient, resize_image_to_data_url
 from app.schemas import (
@@ -234,6 +235,44 @@ async def _evaluate_visual_alignment(
     )
 
 
+def _run_playwright_audit_sync(html: str, desktop_path: Path, mobile_path: Path) -> tuple[dict, dict, list[str], list[str]]:
+    """Run Playwright in a worker thread so Windows SelectorEventLoop (uvicorn --reload) never raises NotImplementedError."""
+    console_errors: list[str] = []
+    network_warnings: list[str] = []
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            desktop_ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+            page = desktop_ctx.new_page()
+            page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+            page.on("pageerror", lambda err: console_errors.append(str(err)))
+            page.on("requestfailed", lambda req: network_warnings.append(f"Request failed: {req.url}"))
+            try:
+                page.set_content(html, wait_until="load", timeout=15000)
+            except PlaywrightTimeoutError:
+                network_warnings.append("Timed out waiting for external CDN assets during desktop render")
+            page.wait_for_timeout(300)
+            desktop_audit = page.evaluate(_DOM_AUDIT_JS)
+            page.screenshot(path=str(desktop_path), full_page=True)
+            desktop_ctx.close()
+
+            mobile_ctx = browser.new_context(viewport={"width": 375, "height": 812})
+            mpage = mobile_ctx.new_page()
+            try:
+                mpage.set_content(html, wait_until="load", timeout=15000)
+            except PlaywrightTimeoutError:
+                network_warnings.append("Timed out waiting for external CDN assets during mobile render")
+            mpage.wait_for_timeout(200)
+            mobile_audit = mpage.evaluate(_DOM_AUDIT_JS)
+            mpage.screenshot(path=str(mobile_path), full_page=True)
+            mobile_ctx.close()
+        finally:
+            browser.close()
+
+    return desktop_audit, mobile_audit, console_errors, network_warnings
+
+
 async def inspect_html(
     html: str,
     blueprint: Blueprint | None,
@@ -250,38 +289,9 @@ async def inspect_html(
     desktop_path = run_dir / desktop_name
     mobile_path = run_dir / mobile_name
 
-    console_errors: list[str] = []
-    network_warnings: list[str] = []
-
-    async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
-        try:
-            desktop_ctx = await browser.new_context(viewport={"width": 1440, "height": 900})
-            page = await desktop_ctx.new_page()
-            page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
-            page.on("pageerror", lambda err: console_errors.append(str(err)))
-            page.on("requestfailed", lambda req: network_warnings.append(f"Request failed: {req.url}"))
-            try:
-                await page.set_content(html, wait_until="load", timeout=15000)
-            except PlaywrightTimeoutError:
-                network_warnings.append("Timed out waiting for external CDN assets during desktop render")
-            await page.wait_for_timeout(300)
-            desktop_audit = await page.evaluate(_DOM_AUDIT_JS)
-            await page.screenshot(path=str(desktop_path), full_page=True)
-            await desktop_ctx.close()
-
-            mobile_ctx = await browser.new_context(viewport={"width": 375, "height": 812})
-            mpage = await mobile_ctx.new_page()
-            try:
-                await mpage.set_content(html, wait_until="load", timeout=15000)
-            except PlaywrightTimeoutError:
-                network_warnings.append("Timed out waiting for external CDN assets during mobile render")
-            await mpage.wait_for_timeout(200)
-            mobile_audit = await mpage.evaluate(_DOM_AUDIT_JS)
-            await mpage.screenshot(path=str(mobile_path), full_page=True)
-            await mobile_ctx.close()
-        finally:
-            await browser.close()
+    desktop_audit, mobile_audit, console_errors, network_warnings = await asyncio.to_thread(
+        _run_playwright_audit_sync, html, desktop_path, mobile_path
+    )
 
     boxes = {k: BoundingBox(**v) for k, v in desktop_audit["boxes"].items()}
     drift = compute_structural_drift(blueprint, boxes, baseline_boxes=baseline_boxes)

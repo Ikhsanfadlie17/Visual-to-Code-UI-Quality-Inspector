@@ -105,6 +105,7 @@
     });
     document.querySelectorAll(".view-tab").forEach((btn) => {
       const active = btn.dataset.view === view;
+      btn.setAttribute("aria-selected", String(active));
       btn.className = active
         ? "view-tab cursor-pointer rounded-md bg-muted px-3 py-1.5 text-xs font-semibold text-fg"
         : "view-tab cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold text-sub hover:text-fg";
@@ -266,8 +267,8 @@
   document.querySelectorAll(".view-tab").forEach((b) => b.addEventListener("click", () => switchView(b.dataset.view)));
 
   $("vp-desktop-btn").addEventListener("click", () => {
-    $("iframe-baseline").style.width = "100%";
-    $("iframe-polished").style.width = "100%";
+    $("iframe-baseline").style.width = "1440px";
+    $("iframe-polished").style.width = "1440px";
     $("vp-desktop-btn").className = "cursor-pointer rounded border border-line bg-muted px-2.5 py-1 font-mono text-[11px] text-fg";
     $("vp-mobile-btn").className = "cursor-pointer rounded border border-line bg-bg px-2.5 py-1 font-mono text-[11px] text-sub";
   });

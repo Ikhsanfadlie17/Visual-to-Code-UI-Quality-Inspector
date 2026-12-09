@@ -119,7 +119,7 @@
                 Paper Sketch Image (JPG / PNG / WebP, max 10 MB)
               </label>
               <label id="drop-zone" for="sketch-input"
-                class="flex min-h-[140px] cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-line bg-bg/60 p-4 text-center transition-colors hover:border-accent">
+                class="flex min-h-[140px] cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-line bg-bg/60 p-4 text-center transition-colors hover:border-accent focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-fg">
                 <svg class="mb-2 h-7 w-7 text-sub" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
                   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                   <polyline points="17 8 12 3 7 8" />
@@ -154,10 +154,10 @@
                 <label for="audit-html" class="block text-xs font-semibold uppercase tracking-wider text-sub">
                   Existing UI HTML Code
                 </label>
-                <label for="audit-file" class="cursor-pointer text-xs font-medium text-accent hover:underline">
+                <label for="audit-file" class="cursor-pointer rounded text-xs font-medium text-accent hover:underline focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-fg">
                   Load .html file
+                  <input id="audit-file" type="file" accept=".html,.htm,text/html" class="sr-only" />
                 </label>
-                <input id="audit-file" type="file" accept=".html,.htm,text/html" class="sr-only" />
               </div>
               <textarea id="audit-html" rows="6" placeholder="<!DOCTYPE html><html>...</html>"
                 class="w-full rounded-lg border border-line bg-bg p-3 font-mono text-xs text-fg placeholder:text-sub/70"></textarea>
@@ -329,10 +329,10 @@
           <div class="rounded-xl border border-line/70 bg-card">
             <div class="flex flex-wrap items-center justify-between gap-2 border-b border-line/60 px-4 py-3">
               <div role="tablist" aria-label="Result views" class="flex flex-wrap gap-1.5">
-                <button data-view="preview" type="button" class="view-tab cursor-pointer rounded-md bg-muted px-3 py-1.5 text-xs font-semibold text-fg">Live Preview</button>
-                <button data-view="shots" type="button" class="view-tab cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold text-sub hover:text-fg">Screenshots</button>
-                <button data-view="report" type="button" class="view-tab cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold text-sub hover:text-fg">Recommendations &amp; Audit</button>
-                <button data-view="code" type="button" class="view-tab cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold text-sub hover:text-fg">HTML &amp; Blueprint</button>
+                <button data-view="preview" role="tab" aria-selected="true" aria-controls="view-preview" type="button" class="view-tab cursor-pointer rounded-md bg-muted px-3 py-1.5 text-xs font-semibold text-fg">Live Preview</button>
+                <button data-view="shots" role="tab" aria-selected="false" aria-controls="view-shots" type="button" class="view-tab cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold text-sub hover:text-fg">Screenshots</button>
+                <button data-view="report" role="tab" aria-selected="false" aria-controls="view-report" type="button" class="view-tab cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold text-sub hover:text-fg">Recommendations &amp; Audit</button>
+                <button data-view="code" role="tab" aria-selected="false" aria-controls="view-code" type="button" class="view-tab cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold text-sub hover:text-fg">HTML &amp; Blueprint</button>
               </div>
 
               <div class="flex items-center gap-2">
@@ -342,7 +342,7 @@
             </div>
 
             <!-- View 1: Live Sandboxed Preview -->
-            <div id="view-preview" class="p-4">
+            <div id="view-preview" role="tabpanel" class="p-4">
               <div id="preview-grid" class="grid grid-cols-1 gap-4">
                 <div>
                   <div class="mb-2 flex items-center justify-between">
@@ -353,7 +353,7 @@
                     </div>
                   </div>
                   <div class="overflow-x-auto rounded-lg border border-line bg-white">
-                    <iframe id="iframe-baseline" title="Baseline UI Preview" sandbox="allow-scripts" class="h-[520px] w-full border-0 transition-all"></iframe>
+                    <iframe id="iframe-baseline" title="Baseline UI Preview" sandbox="allow-scripts" class="h-[520px] w-[1440px] border-0 transition-all"></iframe>
                   </div>
                 </div>
 
@@ -366,19 +366,19 @@
                     </div>
                   </div>
                   <div class="overflow-x-auto rounded-lg border border-accent/60 bg-white">
-                    <iframe id="iframe-polished" title="Polished UI Preview" sandbox="allow-scripts" class="h-[520px] w-full border-0 transition-all"></iframe>
+                    <iframe id="iframe-polished" title="Polished UI Preview" sandbox="allow-scripts" class="h-[520px] w-[1440px] border-0 transition-all"></iframe>
                   </div>
                 </div>
               </div>
             </div>
 
             <!-- View 2: Playwright Screenshots & Original Sketch -->
-            <div id="view-shots" class="hidden p-4">
+            <div id="view-shots" role="tabpanel" class="hidden p-4">
               <div id="shots-grid" class="grid grid-cols-1 gap-4 md:grid-cols-2"></div>
             </div>
 
             <!-- View 3: Actionable Recommendations & Issues -->
-            <div id="view-report" class="hidden space-y-4 p-4">
+            <div id="view-report" role="tabpanel" class="hidden space-y-4 p-4">
               <div>
                 <h3 class="text-xs font-semibold uppercase tracking-wider text-accent">Actionable Improvement Recommendations</h3>
                 <ul id="recs-list" class="mt-2 space-y-2 text-sm text-fg"></ul>
@@ -394,7 +394,7 @@
             </div>
 
             <!-- View 4: HTML & Blueprint JSON -->
-            <div id="view-code" class="hidden space-y-4 p-4">
+            <div id="view-code" role="tabpanel" class="hidden space-y-4 p-4">
               <div id="blueprint-wrap">
                 <h3 class="mb-2 text-xs font-semibold uppercase tracking-wider text-sub">Locked Layout Blueprint JSON</h3>
                 <pre id="blueprint-code" class="max-h-64 overflow-auto rounded-lg border border-line/60 bg-bg p-3 font-mono text-xs text-fg"></pre>
