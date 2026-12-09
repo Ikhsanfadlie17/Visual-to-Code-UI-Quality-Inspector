@@ -42,6 +42,7 @@ _UI_UX_RULES = (
     "- Use Tailwind CSS CDN (<script src=\"https://cdn.tailwindcss.com\"></script>) and Chart.js CDN "
     "(<script src=\"https://cdn.jsdelivr.net/npm/chart.js\"></script>) only if charts are present.\n"
     "- Use realistic domain sample data (no lorem ipsum) and tabular-nums on numeric KPIs/tables.\n"
+    "- Keep the HTML clean and concise (~100-180 lines total, max 6 data points per chart/table) so it finishes cleanly without truncation.\n"
 )
 
 

@@ -16,8 +16,12 @@ T = TypeVar("T", bound=BaseModel)
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
-_FENCED_HTML_RE = re.compile(r"```(?:html)?\s*(<!DOCTYPE\s+html.*?</html>|<html.*?</html>)\s*```", re.DOTALL | re.IGNORECASE)
-_RAW_HTML_RE = re.compile(r"(<!DOCTYPE\s+html.*?</html>|<html.*?</html>)", re.DOTALL | re.IGNORECASE)
+_FENCE_BLOCK_RE = re.compile(r"```(?:html)?\s*(.*?)(?:```|$)", re.DOTALL | re.IGNORECASE)
+_DOCTYPE_FULL_RE = re.compile(r"<!DOCTYPE\s+html.*</html>", re.DOTALL | re.IGNORECASE)
+_HTML_FULL_RE = re.compile(r"<html\b.*</html>", re.DOTALL | re.IGNORECASE)
+_DOCTYPE_START_RE = re.compile(r"<!DOCTYPE\s+html", re.IGNORECASE)
+_HTML_START_RE = re.compile(r"<html\b", re.IGNORECASE)
+_FRAGMENT_START_RE = re.compile(r"<(?:body|main|div|section|header|nav|article|table)\b", re.IGNORECASE)
 
 
 class LLMError(RuntimeError):
@@ -57,13 +61,57 @@ def extract_json_text(raw: str) -> str:
     raise ValueError("No JSON object found in model output")
 
 
+def _close_truncated_html(doc: str) -> str:
+    low = doc.lower()
+    if low.count("<script") > low.count("</script>"):
+        doc += "\n</script>"
+    if "</body>" not in low:
+        doc += "\n</body>"
+    if "</html>" not in low:
+        doc += "\n</html>"
+    if not doc.lstrip().lower().startswith("<!doctype"):
+        doc = "<!DOCTYPE html>\n" + doc
+    return doc.strip()
+
+
 def extract_html_document(raw: str) -> str:
     cleaned = _THINK_RE.sub("", raw or "").strip()
-    for pattern in (_FENCED_HTML_RE, _RAW_HTML_RE):
-        m = pattern.search(cleaned)
+    candidate = cleaned
+    fence = _FENCE_BLOCK_RE.search(cleaned)
+    if fence and ("<" in fence.group(1)):
+        candidate = fence.group(1).strip()
+
+    for pattern in (_DOCTYPE_FULL_RE, _HTML_FULL_RE):
+        m = pattern.search(candidate)
         if m:
-            return m.group(1).strip()
-    raise ValueError("No HTML document found in model output")
+            doc = m.group(0).strip()
+            return doc if doc.lower().startswith("<!doctype") else f"<!DOCTYPE html>\n{doc}"
+
+    # Recover truncated HTML that started normally but hit max output tokens before </html>
+    for start_re in (_DOCTYPE_START_RE, _HTML_START_RE):
+        m = start_re.search(candidate)
+        if m:
+            return _close_truncated_html(candidate[m.start() :].strip())
+
+    # Recover HTML fragments emitted without <html> shell
+    frag = _FRAGMENT_START_RE.search(candidate)
+    if frag:
+        body = candidate[frag.start() :].strip()
+        if body.lower().startswith("<body"):
+            return _close_truncated_html(
+                '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8" />'
+                '<meta name="viewport" content="width=device-width, initial-scale=1.0" />'
+                '<script src="https://cdn.tailwindcss.com"></script></head>\n' + body
+            )
+        return (
+            '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8" />'
+            '<meta name="viewport" content="width=device-width, initial-scale=1.0" />'
+            '<script src="https://cdn.tailwindcss.com"></script></head>'
+            f'<body>\n{body}\n</body></html>'
+        )
+
+    preview = cleaned[:160].replace("\n", " ")
+    raise ValueError(f"No HTML document found in model output (preview: {preview!r})")
 
 
 def _build_messages(system_prompt: str, user_prompt: str, images: list[str] | None) -> list[dict]:
@@ -128,7 +176,12 @@ class LLMClient:
             "messages": _to_ollama_messages(messages),
             "stream": False,
             "think": not provider.fast_mode,
-            "options": {"temperature": temperature, "num_ctx": provider.num_ctx},
+            "options": {
+                "temperature": temperature,
+                "num_ctx": provider.num_ctx,
+                "num_predict": 4096,
+                "repeat_penalty": 1.05,
+            },
         }
         try:
             async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:

@@ -138,4 +138,20 @@ def test_ollama_url_detection_and_native_chat_payload(monkeypatch):
     assert url == "http://localhost:11434/api/chat"
     assert payload["think"] is False
     assert payload["options"]["num_ctx"] == 8192
+    assert payload["options"]["num_predict"] == 4096
     assert payload["messages"][1]["images"] == ["QUJD"]
+
+
+def test_extract_html_handles_truncated_fragment_and_leading_prose():
+    truncated = "```html\n<!DOCTYPE html><html><body><main data-blueprint-id='a'>Cut off"
+    fixed = extract_html_document(truncated)
+    assert fixed.startswith("<!DOCTYPE html>") and fixed.endswith("</html>")
+    assert "Cut off" in fixed
+
+    frag = "Here is the code:\n```html\n<div data-blueprint-id='kpi'>Sales</div>\n```"
+    wrapped = extract_html_document(frag)
+    assert wrapped.startswith("<!DOCTYPE html>") and "data-blueprint-id='kpi'" in wrapped and wrapped.endswith("</html>")
+
+    prose = "The <html> tag is below:\n<!DOCTYPE html><html><body><script>const x='</html>';</script><p>End</p></body></html>"
+    extracted = extract_html_document(prose)
+    assert extracted.startswith("<!DOCTYPE html>") and "<p>End</p>" in extracted and extracted.endswith("</html>")
