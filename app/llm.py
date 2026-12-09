@@ -1,0 +1,163 @@
+import base64
+import io
+import json
+import re
+from typing import TypeVar
+
+from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI, BadRequestError
+from PIL import Image, ImageOps, UnidentifiedImageError
+from pydantic import BaseModel, ValidationError
+
+from app.schemas import ProviderConfig
+
+T = TypeVar("T", bound=BaseModel)
+
+_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
+_FENCED_HTML_RE = re.compile(r"```(?:html)?\s*(<!DOCTYPE\s+html.*?</html>|<html.*?</html>)\s*```", re.DOTALL | re.IGNORECASE)
+_RAW_HTML_RE = re.compile(r"(<!DOCTYPE\s+html.*?</html>|<html.*?</html>)", re.DOTALL | re.IGNORECASE)
+
+
+class LLMError(RuntimeError):
+    def __init__(self, message: str, status_code: int = 502):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def resize_image_to_data_url(image_bytes: bytes, max_side: int = 1280) -> str:
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            img = ImageOps.exif_transpose(img)
+            if img.mode != "RGB":
+                img = img.convert("RGB")
+            w, h = img.size
+            longest = max(w, h)
+            if longest > max_side:
+                scale = max_side / longest
+                img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
+            out = io.BytesIO()
+            img.save(out, format="JPEG", quality=88)
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise ValueError(f"Invalid image file: {exc}") from exc
+    encoded = base64.b64encode(out.getvalue()).decode("ascii")
+    return f"data:image/jpeg;base64,{encoded}"
+
+
+def extract_json_text(raw: str) -> str:
+    cleaned = _THINK_RE.sub("", raw or "").strip()
+    m = _FENCED_JSON_RE.search(cleaned)
+    if m:
+        return m.group(1).strip()
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end > start:
+        return cleaned[start : end + 1].strip()
+    raise ValueError("No JSON object found in model output")
+
+
+def extract_html_document(raw: str) -> str:
+    cleaned = _THINK_RE.sub("", raw or "").strip()
+    for pattern in (_FENCED_HTML_RE, _RAW_HTML_RE):
+        m = pattern.search(cleaned)
+        if m:
+            return m.group(1).strip()
+    raise ValueError("No HTML document found in model output")
+
+
+def _build_messages(system_prompt: str, user_prompt: str, images: list[str] | None) -> list[dict]:
+    if not images:
+        return [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+    content: list[dict] = [{"type": "text", "text": user_prompt}]
+    for url in images:
+        content.append({"type": "image_url", "image_url": {"url": url}})
+    return [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": content},
+    ]
+
+
+class LLMClient:
+    def __init__(self, timeout_seconds: float = 180.0):
+        self.timeout_seconds = timeout_seconds
+
+    async def _complete(self, provider: ProviderConfig, messages: list[dict], temperature: float) -> str:
+        client = AsyncOpenAI(
+            base_url=provider.base_url.rstrip("/"),
+            api_key=provider.api_key or "ollama",
+            timeout=self.timeout_seconds,
+        )
+        try:
+            resp = await client.chat.completions.create(
+                model=provider.model,
+                messages=messages,
+                temperature=temperature,
+            )
+        except APITimeoutError as exc:
+            raise LLMError(f"Model request timed out ({provider.model}): {exc}", status_code=504) from exc
+        except BadRequestError:
+            raise
+        except (APIConnectionError, APIStatusError) as exc:
+            raise LLMError(f"Model request failed ({provider.model}): {exc}", status_code=502) from exc
+        finally:
+            await client.close()
+        return (resp.choices[0].message.content or "").strip()
+
+    async def chat_json(
+        self,
+        provider: ProviderConfig,
+        system_prompt: str,
+        user_prompt: str,
+        schema: type[T],
+        images: list[str] | None = None,
+        temperature: float = 0.2,
+    ) -> T:
+        use_images = images if (images and provider.send_image) else None
+        messages = _build_messages(system_prompt, user_prompt, use_images)
+        try:
+            raw = await self._complete(provider, messages, temperature)
+        except BadRequestError as exc:
+            raise LLMError(f"Provider rejected request ({provider.model}): {exc}", status_code=502) from exc
+
+        try:
+            return schema.model_validate_json(extract_json_text(raw))
+        except (ValueError, ValidationError) as first_err:
+            repair_prompt = (
+                f"Your previous response failed JSON schema validation: {first_err}.\n"
+                f"Return ONLY a valid JSON object matching this schema:\n"
+                f"{json.dumps(schema.model_json_schema())}\n\n"
+                f"Previous output:\n{raw[:3000]}"
+            )
+            repair_messages = _build_messages(system_prompt, repair_prompt, None)
+            try:
+                repaired = await self._complete(provider, repair_messages, 0.0)
+                return schema.model_validate_json(extract_json_text(repaired))
+            except (BadRequestError, ValueError, ValidationError) as second_err:
+                raise LLMError(f"Model returned invalid JSON after repair: {second_err}", status_code=502) from second_err
+
+    async def chat_html(
+        self,
+        provider: ProviderConfig,
+        system_prompt: str,
+        user_prompt: str,
+        images: list[str] | None = None,
+        temperature: float = 0.3,
+        allow_text_fallback: bool = False,
+    ) -> tuple[str, bool]:
+        use_images = images if (images and provider.send_image) else None
+        messages = _build_messages(system_prompt, user_prompt, use_images)
+        used_vision = bool(use_images)
+        try:
+            raw = await self._complete(provider, messages, temperature)
+        except BadRequestError as exc:
+            if allow_text_fallback and use_images:
+                used_vision = False
+                raw = await self._complete(provider, _build_messages(system_prompt, user_prompt, None), temperature)
+            else:
+                raise LLMError(f"Provider rejected HTML request ({provider.model}): {exc}", status_code=502) from exc
+        try:
+            return extract_html_document(raw), used_vision
+        except ValueError as exc:
+            raise LLMError(f"Model did not return a valid HTML document: {exc}", status_code=502) from exc
