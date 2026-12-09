@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from app.llm import (
     LLMClient,
     LLMError,
+    _is_ollama_url,
     extract_html_document,
     extract_json_text,
     resize_image_to_data_url,
@@ -102,3 +103,39 @@ def test_chat_html_wraps_fallback_bad_request_as_llm_error(monkeypatch):
             )
         )
     assert exc_info.value.status_code == 502
+
+
+def test_ollama_url_detection_and_native_chat_payload(monkeypatch):
+    assert _is_ollama_url("http://localhost:11434/v1") is True
+    assert _is_ollama_url("http://127.0.0.1:11434/v1/") is True
+    assert _is_ollama_url("https://openrouter.ai/api/v1") is False
+
+    captured: list[tuple[str, dict]] = []
+
+    class _FakeResp:
+        status_code = 200
+        def json(self):
+            return {"message": {"content": "<!DOCTYPE html><html><body>Fast</body></html>"}}
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def post(self, url, json=None):
+            captured.append((url, json))
+            return _FakeResp()
+
+    monkeypatch.setattr("app.llm.httpx.AsyncClient", _FakeAsyncClient)
+    cfg = ProviderConfig(base_url="http://localhost:11434/v1", model="qwen3.5:9b", fast_mode=True, num_ctx=8192)
+    html, used_vision = asyncio.run(
+        LLMClient().chat_html(cfg, "sys", "usr", images=["data:image/jpeg;base64,QUJD"], allow_text_fallback=True)
+    )
+    assert "Fast" in html and used_vision is True
+    url, payload = captured[0]
+    assert url == "http://localhost:11434/api/chat"
+    assert payload["think"] is False
+    assert payload["options"]["num_ctx"] == 8192
+    assert payload["messages"][1]["images"] == ["QUJD"]

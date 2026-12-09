@@ -4,7 +4,7 @@ from pathlib import Path
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
-from app.llm import LLMClient, resize_image_to_data_url
+from app.llm import LLMClient, _is_ollama_url, resize_image_to_data_url
 from app.schemas import (
     Blueprint,
     BoundingBox,
@@ -200,7 +200,8 @@ async def _evaluate_visual_alignment(
     llm: LLMClient,
     notes: str = "",
 ) -> VisualEval:
-    desktop_url = resize_image_to_data_url(desktop_png_bytes, max_side=1280)
+    max_side = 896 if _is_ollama_url(judge_provider.base_url) else 1280
+    desktop_url = resize_image_to_data_url(desktop_png_bytes, max_side=max_side)
     if blueprint is not None and sketch_data_url:
         system = (
             "You are a strict UI Quality Inspector judging visual alignment between a hand-drawn paper sketch "

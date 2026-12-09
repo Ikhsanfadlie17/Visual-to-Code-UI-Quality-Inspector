@@ -3,7 +3,9 @@ import io
 import json
 import re
 from typing import TypeVar
+from urllib.parse import urlparse
 
+import httpx
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI, BadRequestError
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, ValidationError
@@ -79,11 +81,73 @@ def _build_messages(system_prompt: str, user_prompt: str, images: list[str] | No
     ]
 
 
+def _is_ollama_url(base_url: str) -> bool:
+    parsed = urlparse(base_url.strip())
+    return parsed.port == 11434
+
+
+def _ollama_chat_url(base_url: str) -> str:
+    parsed = urlparse(base_url.strip())
+    return f"{parsed.scheme}://{parsed.netloc}/api/chat"
+
+
+def _to_ollama_messages(messages: list[dict]) -> list[dict]:
+    converted: list[dict] = []
+    for msg in messages:
+        content = msg.get("content")
+        if isinstance(content, list):
+            texts: list[str] = []
+            imgs: list[str] = []
+            for part in content:
+                if part.get("type") == "text":
+                    texts.append(part.get("text", ""))
+                elif part.get("type") == "image_url":
+                    url = part.get("image_url", {}).get("url", "")
+                    b64 = url.split(",", 1)[1] if "," in url else url
+                    if b64:
+                        imgs.append(b64)
+            entry: dict = {"role": msg["role"], "content": "\n".join(texts)}
+            if imgs:
+                entry["images"] = imgs
+            converted.append(entry)
+        else:
+            converted.append({"role": msg["role"], "content": content or ""})
+    return converted
+
+
 class LLMClient:
-    def __init__(self, timeout_seconds: float = 180.0):
+    def __init__(self, timeout_seconds: float = 240.0):
         self.timeout_seconds = timeout_seconds
 
+    async def _complete_ollama(self, provider: ProviderConfig, messages: list[dict], temperature: float) -> str:
+        # Ollama /v1 ignores num_ctx and defaults to 32K (spilling 9B models to CPU on 8 GB GPUs);
+        # native /api/chat honors num_ctx and think=False so 9B runs 100% on GPU.
+        url = _ollama_chat_url(provider.base_url)
+        payload = {
+            "model": provider.model,
+            "messages": _to_ollama_messages(messages),
+            "stream": False,
+            "think": not provider.fast_mode,
+            "options": {"temperature": temperature, "num_ctx": provider.num_ctx},
+        }
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+                resp = await client.post(url, json=payload)
+        except httpx.TimeoutException as exc:
+            raise LLMError(f"Ollama request timed out ({provider.model}): {exc}", status_code=504) from exc
+        except httpx.HTTPError as exc:
+            raise LLMError(f"Ollama connection failed ({provider.model}): {exc}", status_code=502) from exc
+
+        if resp.status_code == 400:
+            req = httpx.Request("POST", url)
+            raise BadRequestError(resp.text[:300], response=httpx.Response(400, request=req), body=None)
+        if resp.status_code >= 400:
+            raise LLMError(f"Ollama error {resp.status_code} ({provider.model}): {resp.text[:300]}", status_code=502)
+        return (resp.json().get("message", {}).get("content") or "").strip()
+
     async def _complete(self, provider: ProviderConfig, messages: list[dict], temperature: float) -> str:
+        if _is_ollama_url(provider.base_url):
+            return await self._complete_ollama(provider, messages, temperature)
         client = AsyncOpenAI(
             base_url=provider.base_url.rstrip("/"),
             api_key=provider.api_key or "ollama",

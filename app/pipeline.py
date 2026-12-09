@@ -3,7 +3,7 @@ import time
 from datetime import datetime, timezone
 
 from app.inspector import inspect_html, inspect_screenshot
-from app.llm import LLMClient, resize_image_to_data_url
+from app.llm import LLMClient, _is_ollama_url, resize_image_to_data_url
 from app.schemas import Blueprint, ProviderConfig, RunResult, StageOutput
 from app.storage import RunStore
 
@@ -56,7 +56,8 @@ async def run_baseline_pipeline(
     store: RunStore,
     llm: LLMClient,
 ) -> RunResult:
-    sketch_data_url = resize_image_to_data_url(image_bytes, max_side=1280)
+    max_side = 896 if _is_ollama_url(baseline_provider.base_url) else 1280
+    sketch_data_url = resize_image_to_data_url(image_bytes, max_side=max_side)
     run_id, run_dir = store.create_run_dir()
     store.save_bytes(run_id, "sketch.jpg", image_bytes)
 

@@ -12,6 +12,8 @@ class ProviderConfig(BaseModel):
     model: str
     api_key: str = "ollama"
     send_image: bool = True
+    fast_mode: bool = True
+    num_ctx: int = Field(default=8192, ge=2048, le=131072)
 
     def to_summary(self) -> ProviderSummary:
         return ProviderSummary(base_url=self.base_url, model=self.model)

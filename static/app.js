@@ -48,6 +48,8 @@
       model: $("base-model").value.trim(),
       api_key: $("base-key").value.trim() || "ollama",
       send_image: true,
+      fast_mode: $("base-fast-mode").checked,
+      num_ctx: 8192,
     };
   }
 
@@ -57,6 +59,8 @@
       model: $("refiner-model").value.trim(),
       api_key: $("refiner-key").value.trim(),
       send_image: true,
+      fast_mode: $("base-fast-mode").checked,
+      num_ctx: 8192,
     };
   }
 
