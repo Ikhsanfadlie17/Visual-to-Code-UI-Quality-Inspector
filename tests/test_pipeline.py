@@ -156,28 +156,31 @@ def test_export_run_to_nextjs_uses_polished_when_present(tmp_path: Path):
 
 def test_export_run_to_apps_script_creates_structured_zip_bundle(tmp_path: Path):
     store = RunStore(tmp_path)
-
-    class _GasLLM(_FakeLLM):
-        async def chat_json(self, provider, system_prompt, user_prompt, schema, images=None, temperature=0.2):
-            if schema.__name__ == "AppsScriptBundle":
-                return schema(
-                    code_gs="function doGet() { return HtmlService.createTemplateFromFile('index').evaluate(); }",
-                    index_html="<!DOCTYPE html><html><head><?!= include('styles'); ?></head><body><?!= include('scripts'); ?></body></html>",
-                    styles_html="<style>body{margin:0}</style>",
-                    scripts_html="<script>console.log('ready');</script>",
-                )
-            return await super().chat_json(provider, system_prompt, user_prompt, schema, images, temperature)
-
-    llm = _GasLLM()
+    llm = _FakeLLM()
     base_cfg = ProviderConfig(base_url="http://localhost:11434/v1", model="qwen3.5:9b")
     ref_cfg = ProviderConfig(base_url="https://api.other/v1", model="gemini-2.5-flash", api_key="sk-gas")
 
     run = asyncio.run(run_baseline_pipeline(_sketch_bytes(), "Sales", base_cfg, store, llm))
+    # Inject a style and inline script into baseline.html to verify deterministic splitting
+    store.save_text(
+        run.run_id,
+        "baseline.html",
+        '<!DOCTYPE html><html><head><style>.kpi{color:#0F172A}</style><script src="https://cdn.tailwindcss.com"></script></head>'
+        '<body><div data-blueprint-id="kpi-row" class="kpi">Sales</div><script>const x = 1;</script></body></html>',
+    )
     exported = asyncio.run(export_run_code(run.run_id, "apps_script", ref_cfg, store, llm))
 
     assert "apps_script" in EXPORT_TARGETS
     assert exported["filename"] == "apps-script-dashboard.zip"
     assert set(exported["files"]) >= {"appsscript.json", "Code.gs", "index.html", "styles.html", "scripts.html", "README_GAS.md"}
+    assert ".kpi{color:#0F172A}" in exported["files"]["styles.html"]
+    assert "const x = 1;" in exported["files"]["scripts.html"]
+    assert "google.script.run" in exported["files"]["scripts.html"]
+    assert "<?!= include('styles'); ?>" in exported["files"]["index.html"]
+    assert "<?!= include('scripts'); ?>" in exported["files"]["index.html"]
+    assert "https://cdn.tailwindcss.com" in exported["files"]["index.html"]
+    assert "function doGet(" in exported["files"]["Code.gs"]
+    assert "function getDashboardData(" in exported["files"]["Code.gs"]
     assert "sk-gas" not in str(exported)
 
     zip_path = tmp_path / run.run_id / "apps-script-dashboard.zip"

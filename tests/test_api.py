@@ -216,3 +216,18 @@ def test_api_audit_image_endpoint_and_revise(tmp_path: Path):
     assert "sk-gas2" not in json.dumps(gas_body)
     dl = client.get(gas_body["download_url"])
     assert dl.status_code == 200 and len(dl.content) > 100
+
+
+def test_api_unhandled_exception_returns_json_detail_not_plain_text(tmp_path: Path):
+    class _CrashLLM(_StubLLM):
+        async def chat_json(self, *args, **kwargs):
+            raise RuntimeError("unexpected boom")
+
+    client = TestClient(create_app(store=RunStore(tmp_path), llm=_CrashLLM()), raise_server_exceptions=False)
+    res = client.post(
+        "/api/runs/audit",
+        json={"html": "<!DOCTYPE html><html><body>Hi</body></html>"},
+    )
+    assert res.status_code == 500
+    assert res.headers["content-type"].startswith("application/json")
+    assert "unexpected boom" in res.json()["detail"]

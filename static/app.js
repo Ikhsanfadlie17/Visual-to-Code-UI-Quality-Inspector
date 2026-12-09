@@ -28,6 +28,15 @@
     $("error-banner").classList.add("hidden");
   }
 
+  async function readJsonSafe(res) {
+    const text = await res.text();
+    try {
+      return JSON.parse(text);
+    } catch {
+      return { detail: text || `HTTP ${res.status} ${res.statusText}` };
+    }
+  }
+
   function setBusy(busy, title = "Running pipeline...", sub = "Local vision models + Playwright render may take 20-90 seconds.") {
     $("run-baseline-btn").disabled = busy;
     $("run-audit-btn").disabled = busy;
@@ -411,7 +420,7 @@
     setBusy(true, "Analyzing sketch, generating baseline HTML & running Playwright audit...");
     try {
       const res = await fetch("/api/runs/baseline", { method: "POST", body: fd });
-      const data = await res.json();
+      const data = await readJsonSafe(res);
       if (!res.ok) throw new Error(data.detail || "Baseline run failed");
       await renderRun(data);
     } catch (err) {
@@ -432,7 +441,7 @@
       setBusy(true, "Auditing UI screenshot with Vision AI & generating recommendations...");
       try {
         const res = await fetch("/api/runs/audit-image", { method: "POST", body: fd });
-        const data = await res.json();
+        const data = await readJsonSafe(res);
         if (!res.ok) throw new Error(data.detail || "Screenshot audit failed");
         await renderRun(data);
       } catch (err) {
@@ -456,7 +465,7 @@
           provider_config: getBaseProvider(),
         }),
       });
-      const data = await res.json();
+      const data = await readJsonSafe(res);
       if (!res.ok) throw new Error(data.detail || "Audit run failed");
       await renderRun(data);
     } catch (err) {
@@ -484,7 +493,7 @@
           extra_instructions: $("polish-extra").value.trim(),
         }),
       });
-      const data = await res.json();
+      const data = await readJsonSafe(res);
       if (!res.ok) throw new Error(data.detail || "Polish run failed");
       await renderRun(data);
     } catch (err) {
@@ -513,7 +522,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ target: "nextjs", provider_config: provider }),
       });
-      const data = await res.json();
+      const data = await readJsonSafe(res);
       if (!res.ok) throw new Error(data.detail || "Export to Next.js failed");
       exportedNextjs = data.code;
       $("nextjs-code").textContent = exportedNextjs;
@@ -555,7 +564,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ target: "apps_script", provider_config: provider }),
       });
-      const data = await res.json();
+      const data = await readJsonSafe(res);
       if (!res.ok) throw new Error(data.detail || "Export to Google Apps Script failed");
       exportedGasFiles = data.files || {};
       const tabs = $("gas-file-tabs");

@@ -1,11 +1,12 @@
 import json
 import os
+import traceback
 from pathlib import Path
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
@@ -98,6 +99,14 @@ def create_app(store: RunStore | None = None, llm: LLMClient | None = None) -> F
     app = FastAPI(title="SketchLens Studio — Visual-to-Code & UI Quality Inspector")
     run_store = store or RunStore(_ROOT / "runs")
     llm_client = llm or LLMClient()
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
+        traceback.print_exc()
+        return JSONResponse(
+            status_code=500,
+            content={"detail": f"Internal server error ({type(exc).__name__}): {exc}"},
+        )
 
     if _STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")

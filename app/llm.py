@@ -208,7 +208,11 @@ class LLMClient:
             raise BadRequestError(resp.text[:300], response=httpx.Response(400, request=req), body=None)
         if resp.status_code >= 400:
             raise LLMError(f"Ollama error {resp.status_code} ({provider.model}): {resp.text[:300]}", status_code=502)
-        return (resp.json().get("message", {}).get("content") or "").strip()
+        try:
+            body = resp.json()
+        except ValueError as exc:
+            raise LLMError(f"Ollama returned non-JSON response ({provider.model}): {resp.text[:200]}", status_code=502) from exc
+        return (body.get("message", {}).get("content") or "").strip()
 
     async def _complete(self, provider: ProviderConfig, messages: list[dict], temperature: float) -> str:
         if _is_ollama_url(provider.base_url):

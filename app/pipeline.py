@@ -1,12 +1,13 @@
 import io
 import json
+import re
 import time
 import zipfile
 from datetime import datetime, timezone
 
 from app.inspector import inspect_html, inspect_screenshot
 from app.llm import LLMClient, _is_ollama_url, resize_image_to_data_url
-from app.schemas import AppsScriptBundle, Blueprint, ProviderConfig, RunResult, StageOutput
+from app.schemas import Blueprint, ProviderConfig, RunResult, StageOutput
 from app.storage import RunStore
 
 STYLE_PRESETS: dict[str, dict[str, str]] = {
@@ -397,6 +398,99 @@ clasp push
 """
 
 
+_STYLE_BLOCK_RE = re.compile(r"<style\b[^>]*>(.*?)</style>", re.DOTALL | re.IGNORECASE)
+_INLINE_SCRIPT_RE = re.compile(r"<script(?![^>]*\bsrc\s*=)[^>]*>(.*?)</script>", re.DOTALL | re.IGNORECASE)
+
+
+def _split_html_to_apps_script(source_html: str, page_title: str) -> dict[str, str]:
+    """Deterministically split a verified HTML file into standard GAS HtmlService files."""
+    styles: list[str] = []
+    inline_scripts: list[str] = []
+
+    def _pull_style(m: re.Match) -> str:
+        content = m.group(1).strip()
+        if content:
+            styles.append(content)
+        return ""
+
+    def _pull_script(m: re.Match) -> str:
+        content = m.group(1).strip()
+        # Keep tailwind.config inline script right next to Tailwind CDN in index.html
+        if "tailwind.config" in content:
+            return m.group(0)
+        if content:
+            inline_scripts.append(content)
+        return ""
+
+    index_html = _STYLE_BLOCK_RE.sub(_pull_style, source_html)
+    index_html = _INLINE_SCRIPT_RE.sub(_pull_script, index_html)
+
+    if "</head>" in index_html.lower():
+        index_html = re.sub(r"</head>", "  <?!= include('styles'); ?>\n</head>", index_html, count=1, flags=re.IGNORECASE)
+    else:
+        index_html = "<?!= include('styles'); ?>\n" + index_html
+
+    if "</body>" in index_html.lower():
+        index_html = re.sub(r"</body>", "  <?!= include('scripts'); ?>\n</body>", index_html, count=1, flags=re.IGNORECASE)
+    else:
+        index_html = index_html + "\n<?!= include('scripts'); ?>"
+
+    styles_html = "<style>\n" + ("\n\n".join(styles) if styles else "/* Custom styles */") + "\n</style>\n"
+
+    gas_bridge = (
+        "// Dual-mode Google Sheets data loader (uses google.script.run inside GAS, sample fallback locally)\n"
+        "function loadFromGoogleSheets(filters, onData) {\n"
+        "  if (typeof google !== 'undefined' && google.script && google.script.run) {\n"
+        "    google.script.run\n"
+        "      .withSuccessHandler(function(data) { if (typeof onData === 'function') onData(data); })\n"
+        "      .withFailureHandler(function(err) { console.error('GAS load error:', err); })\n"
+        "      .getDashboardData(filters || {});\n"
+        "  }\n"
+        "}\n"
+    )
+    scripts_body = "\n\n".join([gas_bridge, *inline_scripts])
+    scripts_html = f"<script>\n{scripts_body}\n</script>\n"
+
+    safe_title = page_title.replace("'", "\\'") or "Dashboard"
+    code_gs = (
+        f"function doGet() {{\n"
+        f"  return HtmlService.createTemplateFromFile('index')\n"
+        f"    .evaluate()\n"
+        f"    .setTitle('{safe_title}')\n"
+        f"    .addMetaTag('viewport', 'width=device-width, initial-scale=1')\n"
+        f"    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);\n"
+        f"}}\n\n"
+        "function include(filename) {\n"
+        "  return HtmlService.createHtmlOutputFromFile(filename).getContent();\n"
+        "}\n\n"
+        "/**\n"
+        " * Adjust sheetName and column mapping below to connect your Google Sheet.\n"
+        " */\n"
+        "function getDashboardData(filters) {\n"
+        "  var ss = SpreadsheetApp.getActiveSpreadsheet();\n"
+        "  var sheet = ss ? ss.getSheets()[0] : null;\n"
+        "  if (!sheet) return { headers: [], rows: [], filters: filters || {} };\n"
+        "  var values = sheet.getDataRange().getValues();\n"
+        "  var headers = values.length ? values[0] : [];\n"
+        "  var rows = values.slice(1).map(function(r) {\n"
+        "    var obj = {};\n"
+        "    headers.forEach(function(h, idx) { obj[String(h)] = r[idx]; });\n"
+        "    return obj;\n"
+        "  });\n"
+        "  return { headers: headers, rows: rows, filters: filters || {} };\n"
+        "}\n"
+    )
+
+    return {
+        "appsscript.json": _GAS_MANIFEST_JSON,
+        "Code.gs": code_gs,
+        "index.html": index_html,
+        "styles.html": styles_html,
+        "scripts.html": scripts_html,
+        "README_GAS.md": _GAS_README,
+    }
+
+
 async def export_run_code(
     run_id: str,
     target: str,
@@ -418,46 +512,8 @@ async def export_run_code(
     t0 = time.perf_counter()
 
     if target == "apps_script":
-        gas_sys = (
-            "You are a Senior Google Apps Script & Data Analytics Engineer. Convert a standalone HTML + Tailwind CSS "
-            "dashboard into a clean multi-file Google Apps Script HtmlService Web App (`Code.gs`, `index.html`, "
-            "`styles.html`, `scripts.html`). Return JSON only matching the requested schema."
-        )
-        gas_user = (
-            "Convert this HTML dashboard into a production-ready Google Apps Script project matching this JSON schema:\n"
-            f"{json.dumps(AppsScriptBundle.model_json_schema())}\n\n"
-            "Strict Google Apps Script requirements:\n"
-            "1. `code_gs`: Include `doGet()` using `HtmlService.createTemplateFromFile('index').evaluate()` with "
-            "`.addMetaTag('viewport', 'width=device-width, initial-scale=1')` and "
-            "`.setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)`, helper `include(filename)`, and "
-            "`getDashboardData(filters)` with a clean `SpreadsheetApp.getActiveSpreadsheet()` template returning the "
-            "exact JSON data structure needed by all KPIs/charts/tables in the UI.\n"
-            "2. `index_html`: Complete HTML shell keeping HTTPS Tailwind & Chart.js CDNs, all Tailwind layout classes, "
-            "SVG icons, WCAG contrast, and ARIA labels. Include `<?!= include('styles'); ?>` in `<head>` and "
-            "`<?!= include('scripts'); ?>` before `</body>`. Every interactive button/menu MUST be `<button type=\"button\">` "
-            "(no `<a href=\"#\">` links that break inside GAS iframes).\n"
-            "3. `styles_html`: Wrapped in `<style>...</style>` containing all custom CSS/font styles.\n"
-            "4. `scripts_html`: Wrapped in `<script>...</script>` with a dual-mode data loader: when running in GAS "
-            "(`typeof google !== 'undefined' && google.script && google.script.run`), call "
-            "`google.script.run.withSuccessHandler(renderDashboard).withFailureHandler(handleError).getDashboardData(filters)`; "
-            "otherwise fall back to sample data so local preview still works.\n\n"
-            f"Source HTML ({source_file}):\n{source_html}"
-        )
-        bundle = await llm.chat_json(
-            provider=provider,
-            system_prompt=gas_sys,
-            user_prompt=gas_user,
-            schema=AppsScriptBundle,
-            temperature=0.15,
-        )
-        files = {
-            "appsscript.json": _GAS_MANIFEST_JSON,
-            "Code.gs": bundle.code_gs,
-            "index.html": bundle.index_html,
-            "styles.html": bundle.styles_html,
-            "scripts.html": bundle.scripts_html,
-            "README_GAS.md": _GAS_README,
-        }
+        page_title = run.blueprint.page_title if run.blueprint else "Dashboard"
+        files = _split_html_to_apps_script(source_html, page_title)
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for fname, content in files.items():
@@ -473,7 +529,7 @@ async def export_run_code(
             "source_html": source_file,
             "files": files,
             "download_url": f"/api/runs/{run_id}/artifacts/{meta['artifact']}",
-            "provider": provider.to_summary().model_dump(),
+            "provider": {"base_url": "local-deterministic", "model": "html-to-gas-splitter"},
             "latency_ms": int((time.perf_counter() - t0) * 1000),
         }
 
