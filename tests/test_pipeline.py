@@ -1,0 +1,100 @@
+import asyncio
+import io
+from pathlib import Path
+from PIL import Image
+
+from app.pipeline import (
+    STYLE_PRESETS,
+    run_audit_pipeline,
+    run_baseline_pipeline,
+    run_polish_pipeline,
+)
+from app.schemas import Blueprint, BlueprintRegion, ProviderConfig
+from app.storage import RunStore
+
+
+def _sketch_bytes() -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (800, 600), (245, 245, 245)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+class _FakeLLM:
+    def __init__(self):
+        self.polish_inputs: list[str] = []
+        self.judge_models: list[str] = []
+
+    async def chat_json(self, provider, system_prompt, user_prompt, schema, images=None, temperature=0.2):
+        if schema is Blueprint:
+            return Blueprint(
+                page_title="Sales Dashboard",
+                layout_type="sidebar-dashboard",
+                regions=[BlueprintRegion(id="kpi-row", role="kpi_row", position="top", label="KPI")],
+            )
+        self.judge_models.append(provider.model)
+        return schema(
+            visual_score=16,
+            visual_feedback="Matches sketch well",
+            recommendations=["Increase card spacing"],
+        )
+
+    async def chat_html(
+        self,
+        provider,
+        system_prompt,
+        user_prompt,
+        images=None,
+        temperature=0.3,
+        allow_text_fallback=False,
+    ):
+        if allow_text_fallback:
+            self.polish_inputs.append(user_prompt)
+            return (
+                '<!DOCTYPE html><html><body style="background:#0F172A;color:#F8FAFC">'
+                '<section data-blueprint-id="kpi-row">Polished</section></body></html>',
+                False,
+            )
+        return (
+            '<!DOCTYPE html><html><body style="background:#ffffff;color:#111111">'
+            '<section data-blueprint-id="kpi-row">Baseline</section></body></html>',
+            True,
+        )
+
+
+def test_baseline_and_polish_always_refine_from_baseline_with_fixed_judge(tmp_path: Path):
+    store = RunStore(tmp_path)
+    llm = _FakeLLM()
+    base_cfg = ProviderConfig(base_url="http://localhost:11434/v1", model="qwen3.5:9b")
+    ref_cfg = ProviderConfig(base_url="https://api.other/v1", model="gemini-pro", api_key="sk-test")
+
+    run = asyncio.run(run_baseline_pipeline(_sketch_bytes(), "Sales", base_cfg, store, llm))
+    assert run.mode == "sketch"
+    assert run.baseline.report.drift.has_drift is False
+    assert (tmp_path / run.run_id / "baseline.html").exists()
+
+    run2 = asyncio.run(run_polish_pipeline(run.run_id, ref_cfg, base_cfg, "clean_saas", "", store, llm))
+    run3 = asyncio.run(run_polish_pipeline(run.run_id, ref_cfg, base_cfg, "executive_slate", "", store, llm))
+    assert run2.polished is not None and run3.polished is not None
+    assert all("Baseline" in p and "Polished" not in p for p in llm.polish_inputs)
+    assert llm.judge_models == ["qwen3.5:9b", "qwen3.5:9b", "qwen3.5:9b"]
+    assert "sk-test" not in (tmp_path / run.run_id / "run.json").read_text(encoding="utf-8")
+    assert set(STYLE_PRESETS) >= {"clean_saas", "executive_slate", "minimal_editorial"}
+
+
+def test_audit_existing_html_and_revise_pipeline(tmp_path: Path):
+    store = RunStore(tmp_path)
+    llm = _FakeLLM()
+    base_cfg = ProviderConfig(base_url="http://localhost:11434/v1", model="qwen3.5:9b")
+    ref_cfg = ProviderConfig(base_url="https://api.other/v1", model="coder-32b", api_key="sk-ref2")
+    existing = '<!DOCTYPE html><html><body style="background:#fff;color:#ddd"><h1>Old UI</h1></body></html>'
+
+    audited = asyncio.run(run_audit_pipeline(existing, "Make readable", base_cfg, store, llm))
+    assert audited.mode == "audit"
+    assert audited.blueprint is None
+    assert len(audited.baseline.report.recommendations) > 0
+
+    revised = asyncio.run(run_polish_pipeline(audited.run_id, ref_cfg, base_cfg, "clean_saas", "Keep H1", store, llm))
+    assert revised.polished is not None
+    assert revised.polished.used_vision is False
+    assert "Old UI" in llm.polish_inputs[-1]
+    assert "sk-ref2" not in (tmp_path / audited.run_id / "run.json").read_text(encoding="utf-8")
