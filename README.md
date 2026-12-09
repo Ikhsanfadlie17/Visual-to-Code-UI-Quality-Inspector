@@ -13,10 +13,10 @@ Small local Vision-Language Models (such as `qwen3.5:9b` on an 8 GB VRAM GPU) st
    - **Stage C (UI Quality Inspector):** Renders the UI in real headless Chromium (`1440×900` desktop & `375×812` mobile), measures **Structural Fidelity (35%)**, **Layout/Overflow & Console Health (25%)**, **WCAG AA Contrast & Accessibility (20%)**, and **VLM Visual Alignment (20%)**.
    - **Stage D (Polish with Another AI):** Send the baseline, Inspector findings, and `ui-ux-pro-max` design system tokens to any stronger AI model (Gemini, OpenRouter, or another Ollama model — with automatic text-only fallback) to upgrade visual polish while locking the Blueprint layout, then re-inspect with the **same Fixed Judge** for apples-to-apples *Before vs After* scoring and **Structural Drift Detection**.
 
-2. **Audit & Revise Existing UI:**
-   - Paste or upload any existing HTML page.
-   - Playwright + VLM audits Layout/Runtime (35%), WCAG Accessibility (35%), and Visual/UX Quality (30%) and generates concrete **Actionable Recommendations**.
-   - Click **Revise Automatically with AI** to apply the recommendations and inspect *Before vs After*.
+2. **Audit & Revise Existing UI (HTML Code or UI Screenshot):**
+   - Paste/upload any existing HTML page **or** upload a UI screenshot (`JPG`/`PNG`/`WebP`).
+   - For HTML: Playwright + VLM audits Layout/Runtime (35%), WCAG Accessibility (35%), and Visual/UX Quality (30%) and generates concrete **Actionable Recommendations**.
+   - For UI Screenshots: Vision AI audits hierarchy, spacing, readability, and contrast, producing concrete **Actionable Recommendations** — then clicking **Revise Automatically with AI** generates the upgraded HTML and runs the full Playwright + VLM audit *Before vs After*.
 
 ## Quickstart (Windows / Local)
 

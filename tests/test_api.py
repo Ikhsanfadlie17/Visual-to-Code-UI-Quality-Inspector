@@ -147,3 +147,32 @@ def test_studio_ui_desktop_preview_width_and_keyboard_a11y():
     assert '"1440px"' in js
     assert "focus-within:outline" in html
     assert 'data-view="preview" role="tab"' in html
+
+
+def test_api_audit_image_endpoint_and_revise(tmp_path: Path):
+    client = TestClient(create_app(store=RunStore(tmp_path), llm=_StubLLM()))
+    bad = client.post("/api/runs/audit-image", files={"image": ("bad.txt", b"hi", "text/plain")})
+    assert bad.status_code == 400
+
+    res = client.post(
+        "/api/runs/audit-image",
+        files={"image": ("ui.png", _png_bytes(), "image/png")},
+        data={"notes": "Check spacing"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["mode"] == "audit_image"
+    assert body["baseline"]["html_file"] is None
+    assert "Tighten padding" in body["baseline"]["report"]["recommendations"]
+
+    rev = client.post(
+        f"/api/runs/{body['run_id']}/polish",
+        json={
+            "refiner_provider_config": {"base_url": "https://api.example/v1", "model": "gemini", "api_key": "sk-s"},
+            "style_preset": "clean_saas",
+            "extra_instructions": "",
+        },
+    )
+    assert rev.status_code == 200
+    assert rev.json()["polished"]["html_file"] == "polished.html"
+    assert "sk-s" not in json.dumps(rev.json())

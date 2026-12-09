@@ -2,7 +2,7 @@ import json
 import time
 from datetime import datetime, timezone
 
-from app.inspector import inspect_html
+from app.inspector import inspect_html, inspect_screenshot
 from app.llm import LLMClient, resize_image_to_data_url
 from app.schemas import Blueprint, ProviderConfig, RunResult, StageOutput
 from app.storage import RunStore
@@ -185,6 +185,48 @@ async def run_audit_pipeline(
     return run
 
 
+async def run_audit_image_pipeline(
+    image_bytes: bytes,
+    notes: str,
+    inspector_provider: ProviderConfig,
+    store: RunStore,
+    llm: LLMClient,
+) -> RunResult:
+    # Validate & verify image before creating run directory
+    resize_image_to_data_url(image_bytes, max_side=1280)
+    run_id, _ = store.create_run_dir()
+    t0 = time.perf_counter()
+    store.save_bytes(run_id, "ui_screenshot.jpg", image_bytes)
+
+    report = await inspect_screenshot(
+        image_bytes=image_bytes,
+        notes=notes,
+        screenshot_filename="ui_screenshot.jpg",
+        judge_provider=inspector_provider,
+        llm=llm,
+    )
+    store.save_text(run_id, "baseline_report.json", report.model_dump_json(indent=2))
+
+    latency_ms = int((time.perf_counter() - t0) * 1000)
+    run = RunResult(
+        run_id=run_id,
+        mode="audit_image",
+        created_at=_now_iso(),
+        notes=notes,
+        sketch_file="ui_screenshot.jpg",
+        blueprint=None,
+        baseline=StageOutput(
+            html_file=None,
+            provider=inspector_provider.to_summary(),
+            latency_ms=latency_ms,
+            used_vision=True,
+            report=report,
+        ),
+    )
+    store.save_run(run)
+    return run
+
+
 async def run_polish_pipeline(
     run_id: str,
     refiner_provider: ProviderConfig,
@@ -196,7 +238,6 @@ async def run_polish_pipeline(
 ) -> RunResult:
     run = store.load_run(run_id)
     run_dir = store.resolve_artifact(run_id, "run.json").parent
-    baseline_html = store.resolve_artifact(run_id, run.baseline.html_file).read_text(encoding="utf-8")
     baseline_png = store.resolve_artifact(run_id, run.baseline.report.desktop_screenshot).read_bytes()
     baseline_img_url = resize_image_to_data_url(baseline_png, max_side=1280)
 
@@ -206,7 +247,24 @@ async def run_polish_pipeline(
 
     t0 = time.perf_counter()
 
-    if run.mode == "sketch" and run.blueprint is not None:
+    if run.mode == "audit_image" or run.baseline.html_file is None:
+        refiner_sys = (
+            "You are a Senior UI/UX Engineer rebuilding and upgrading an existing UI from its screenshot "
+            "based on a UI Quality Audit. Preserve the original layout intent and content while fixing every "
+            "visual hierarchy, spacing, readability, contrast, and responsive issue. Return ONLY standalone HTML."
+        )
+        refiner_user = (
+            f"Target Style Preset ({preset['name']}):\n{preset['tokens']}\n\n"
+            f"Original Notes: {run.notes or 'None'}\n"
+            f"Extra Revision Instructions: {extra_instructions or 'None'}\n\n"
+            f"Visual Critique:\n{run.baseline.report.visual_feedback}\n\n"
+            f"Actionable Recommendations to Apply:\n{recs_text}\n\n"
+            f"UI/UX Standards:\n{_UI_UX_RULES}\n"
+            "Rebuild the interface shown in the attached screenshot as a polished standalone `<!DOCTYPE html>...</html>`."
+        )
+        allow_fallback = False
+    elif run.mode == "sketch" and run.blueprint is not None:
+        baseline_html = store.resolve_artifact(run_id, run.baseline.html_file).read_text(encoding="utf-8")
         refiner_sys = (
             "You are a Senior UI/UX Engineer polishing an existing baseline HTML page. "
             "Upgrade visual aesthetics, typography, spacing, and WCAG accessibility while STRICTLY LOCKING "
@@ -224,7 +282,9 @@ async def run_polish_pipeline(
             "top-to-bottom and left-to-right layout positions as the baseline.\n\n"
             f"Baseline HTML to Polish:\n{baseline_html}"
         )
+        allow_fallback = True
     else:
+        baseline_html = store.resolve_artifact(run_id, run.baseline.html_file).read_text(encoding="utf-8")
         refiner_sys = (
             "You are a Senior UI/UX Engineer revising an existing HTML interface based on a Playwright + VLM "
             "UI Quality Audit. Fix every accessibility, responsive overflow, runtime, and visual hierarchy issue "
@@ -238,6 +298,7 @@ async def run_polish_pipeline(
             f"UI/UX Standards:\n{_UI_UX_RULES}\n"
             f"Original HTML to Revise:\n{baseline_html}"
         )
+        allow_fallback = True
 
     polished_html, used_vision = await llm.chat_html(
         provider=refiner_provider,
@@ -245,12 +306,12 @@ async def run_polish_pipeline(
         user_prompt=refiner_user,
         images=[baseline_img_url],
         temperature=0.25,
-        allow_text_fallback=True,
+        allow_text_fallback=allow_fallback,
     )
     store.save_text(run_id, "polished.html", polished_html)
 
     sketch_data_url = None
-    if run.sketch_file:
+    if run.mode == "sketch" and run.sketch_file:
         sketch_bytes = store.resolve_artifact(run_id, run.sketch_file).read_bytes()
         sketch_data_url = resize_image_to_data_url(sketch_bytes, max_side=1280)
 

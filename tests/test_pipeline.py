@@ -5,6 +5,7 @@ from PIL import Image
 
 from app.pipeline import (
     STYLE_PRESETS,
+    run_audit_image_pipeline,
     run_audit_pipeline,
     run_baseline_pipeline,
     run_polish_pipeline,
@@ -98,3 +99,25 @@ def test_audit_existing_html_and_revise_pipeline(tmp_path: Path):
     assert revised.polished.used_vision is False
     assert "Old UI" in llm.polish_inputs[-1]
     assert "sk-ref2" not in (tmp_path / audited.run_id / "run.json").read_text(encoding="utf-8")
+
+
+def test_audit_image_and_revise_from_screenshot_pipeline(tmp_path: Path):
+    store = RunStore(tmp_path)
+    llm = _FakeLLM()
+    base_cfg = ProviderConfig(base_url="http://localhost:11434/v1", model="qwen3.5:9b")
+    ref_cfg = ProviderConfig(base_url="https://api.other/v1", model="gemini-vision", api_key="sk-img")
+
+    audited = asyncio.run(run_audit_image_pipeline(_sketch_bytes(), "Improve hierarchy", base_cfg, store, llm))
+    assert audited.mode == "audit_image"
+    assert audited.sketch_file == "ui_screenshot.jpg"
+    assert audited.baseline.html_file is None
+    assert audited.baseline.report.mobile_screenshot is None
+    assert audited.baseline.report.total_score == int(round(16 / 30 * 100))
+    assert "Increase card spacing" in audited.baseline.report.recommendations
+
+    revised = asyncio.run(run_polish_pipeline(audited.run_id, ref_cfg, base_cfg, "executive_slate", "Keep KPIs", store, llm))
+    assert revised.polished is not None
+    assert revised.polished.html_file == "polished.html"
+    assert (tmp_path / audited.run_id / "polished.html").exists()
+    assert revised.polished.report.mobile_screenshot == "polished_mobile.png"
+    assert "sk-img" not in (tmp_path / audited.run_id / "run.json").read_text(encoding="utf-8")

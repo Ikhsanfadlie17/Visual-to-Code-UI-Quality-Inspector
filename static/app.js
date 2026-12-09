@@ -2,10 +2,12 @@
   const $ = (id) => document.getElementById(id);
 
   let currentMode = "sketch";
+  let auditInputType = "html";
   let currentRun = null;
   let baselineHtml = "";
   let polishedHtml = "";
   let selectedFile = null;
+  let selectedAuditImage = null;
 
   const PRESET_ENDPOINTS = {
     ollama: { url: "http://localhost:11434/v1", model: "qwen3.5:9b" },
@@ -99,6 +101,21 @@
     $("polish-btn-label").textContent = isSketch ? "Polish with Another AI" : "Revise Automatically with AI";
   }
 
+  function switchAuditType(type) {
+    auditInputType = type;
+    const isHtml = type === "html";
+    $("audit-type-html-btn").setAttribute("aria-selected", String(isHtml));
+    $("audit-type-img-btn").setAttribute("aria-selected", String(!isHtml));
+    $("audit-type-html-btn").className = isHtml
+      ? "cursor-pointer rounded-md bg-muted px-2.5 py-1.5 text-xs font-semibold text-fg transition-colors"
+      : "cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold text-sub hover:text-fg transition-colors";
+    $("audit-type-img-btn").className = !isHtml
+      ? "cursor-pointer rounded-md bg-muted px-2.5 py-1.5 text-xs font-semibold text-fg transition-colors"
+      : "cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold text-sub hover:text-fg transition-colors";
+    $("audit-html-wrap").classList.toggle("hidden", !isHtml);
+    $("audit-img-wrap").classList.toggle("hidden", isHtml);
+  }
+
   function switchView(view) {
     ["preview", "shots", "report", "code"].forEach((v) => {
       $(`view-${v}`).classList.toggle("hidden", v !== view);
@@ -150,12 +167,19 @@
           ["WCAG/A11y", `${activeReport.accessibility_score}/20`],
           ["Visual", `${activeReport.visual_score}/20`],
         ]
-      : [
-          ["Layout", `${activeReport.layout_score}/35`],
-          ["WCAG/A11y", `${activeReport.accessibility_score}/35`],
-          ["Visual/UX", `${activeReport.visual_score}/30`],
-          ["Mode", "Audit"],
-        ];
+      : (run.mode === "audit_image" && !polStage)
+        ? [
+            ["Visual/UX", `${activeReport.visual_score}/30`],
+            ["Scaled", `${activeReport.total_score}/100`],
+            ["DOM/WCAG", "On Revise"],
+            ["Mode", "Screenshot"],
+          ]
+        : [
+            ["Layout", `${activeReport.layout_score}/35`],
+            ["WCAG/A11y", `${activeReport.accessibility_score}/35`],
+            ["Visual/UX", `${activeReport.visual_score}/30`],
+            ["Mode", run.mode === "audit_image" ? "Revised UI" : "Audit"],
+          ];
     breakdown.innerHTML = items
       .map(([k, v]) => `<div class="flex justify-between"><dt class="text-sub">${k}</dt><dd class="text-fg">${v}</dd></div>`)
       .join("");
@@ -173,11 +197,25 @@
       $("drift-banner").classList.add("hidden");
     }
 
-    // Fetch HTML for sandboxed iframe previews
-    baselineHtml = await (await fetch(`/api/runs/${run.run_id}/artifacts/${baseStage.html_file}`)).text();
-    $("iframe-baseline").srcdoc = baselineHtml;
+    // Fetch HTML for sandboxed iframe previews (or show uploaded UI screenshot when in screenshot-audit mode)
+    if (baseStage.html_file) {
+      baselineHtml = await (await fetch(`/api/runs/${run.run_id}/artifacts/${baseStage.html_file}`)).text();
+      $("iframe-baseline").srcdoc = baselineHtml;
+      $("baseline-iframe-wrap").classList.remove("hidden");
+      $("baseline-img-wrap").classList.add("hidden");
+      $("baseline-html-actions").classList.remove("hidden");
+      $("baseline-preview-label").textContent = "Baseline Render (sandboxed)";
+    } else {
+      baselineHtml = "";
+      $("iframe-baseline").srcdoc = "";
+      $("baseline-audit-img").src = `/api/runs/${run.run_id}/artifacts/${baseStage.report.desktop_screenshot}?t=${Date.now()}`;
+      $("baseline-iframe-wrap").classList.add("hidden");
+      $("baseline-img-wrap").classList.remove("hidden");
+      $("baseline-html-actions").classList.add("hidden");
+      $("baseline-preview-label").textContent = "Original UI Screenshot";
+    }
 
-    if (polStage) {
+    if (polStage && polStage.html_file) {
       polishedHtml = await (await fetch(`/api/runs/${run.run_id}/artifacts/${polStage.html_file}`)).text();
       $("iframe-polished").srcdoc = polishedHtml;
       $("polished-preview-wrap").classList.remove("hidden");
@@ -190,12 +228,21 @@
 
     // Screenshots gallery
     const shots = [];
-    if (run.sketch_file) shots.push(["Original Paper Sketch", `/api/runs/${run.run_id}/artifacts/${run.sketch_file}`]);
-    shots.push(["Baseline Desktop (1440px)", `/api/runs/${run.run_id}/artifacts/${baseStage.report.desktop_screenshot}`]);
-    shots.push(["Baseline Mobile (375px)", `/api/runs/${run.run_id}/artifacts/${baseStage.report.mobile_screenshot}`]);
+    if (run.mode === "sketch" && run.sketch_file) {
+      shots.push(["Original Paper Sketch", `/api/runs/${run.run_id}/artifacts/${run.sketch_file}`]);
+    }
+    shots.push([
+      run.mode === "audit_image" ? "Original UI Screenshot" : "Baseline Desktop (1440px)",
+      `/api/runs/${run.run_id}/artifacts/${baseStage.report.desktop_screenshot}`,
+    ]);
+    if (baseStage.report.mobile_screenshot) {
+      shots.push(["Baseline Mobile (375px)", `/api/runs/${run.run_id}/artifacts/${baseStage.report.mobile_screenshot}`]);
+    }
     if (polStage) {
       shots.push(["Polished Desktop (1440px)", `/api/runs/${run.run_id}/artifacts/${polStage.report.desktop_screenshot}`]);
-      shots.push(["Polished Mobile (375px)", `/api/runs/${run.run_id}/artifacts/${polStage.report.mobile_screenshot}`]);
+      if (polStage.report.mobile_screenshot) {
+        shots.push(["Polished Mobile (375px)", `/api/runs/${run.run_id}/artifacts/${polStage.report.mobile_screenshot}`]);
+      }
     }
     $("shots-grid").innerHTML = shots
       .map(
@@ -241,7 +288,7 @@
     } else {
       $("blueprint-wrap").classList.add("hidden");
     }
-    $("html-code").textContent = polishedHtml || baselineHtml;
+    $("html-code").textContent = polishedHtml || baselineHtml || "No HTML generated yet — click 'Revise Automatically with AI' to generate revised HTML from this screenshot.";
   }
 
   function downloadHtml(filename, content) {
@@ -264,6 +311,8 @@
   $("dismiss-error").addEventListener("click", clearError);
   $("mode-sketch-btn").addEventListener("click", () => switchMode("sketch"));
   $("mode-audit-btn").addEventListener("click", () => switchMode("audit"));
+  $("audit-type-html-btn").addEventListener("click", () => switchAuditType("html"));
+  $("audit-type-img-btn").addEventListener("click", () => switchAuditType("image"));
   document.querySelectorAll(".view-tab").forEach((b) => b.addEventListener("click", () => switchView(b.dataset.view)));
 
   $("vp-desktop-btn").addEventListener("click", () => {
@@ -313,6 +362,27 @@
     if (f) $("audit-html").value = await f.text();
   });
 
+  function handleAuditImage(file) {
+    if (!file) return;
+    selectedAuditImage = file;
+    $("audit-drop-label").textContent = `${file.name} (${(file.size / 1024).toFixed(0)} KB)`;
+    const img = $("audit-img-preview");
+    img.src = URL.createObjectURL(file);
+    img.classList.remove("hidden");
+  }
+
+  $("audit-img-input").addEventListener("change", (e) => handleAuditImage(e.target.files[0]));
+  $("audit-drop-zone").addEventListener("dragover", (e) => {
+    e.preventDefault();
+    $("audit-drop-zone").classList.add("border-accent");
+  });
+  $("audit-drop-zone").addEventListener("dragleave", () => $("audit-drop-zone").classList.remove("border-accent"));
+  $("audit-drop-zone").addEventListener("drop", (e) => {
+    e.preventDefault();
+    $("audit-drop-zone").classList.remove("border-accent");
+    if (e.dataTransfer.files.length) handleAuditImage(e.dataTransfer.files[0]);
+  });
+
   $("run-baseline-btn").addEventListener("click", async () => {
     clearError();
     if (!selectedFile) return showError("Please upload a paper sketch image first.");
@@ -336,6 +406,26 @@
 
   $("run-audit-btn").addEventListener("click", async () => {
     clearError();
+    if (auditInputType === "image") {
+      if (!selectedAuditImage) return showError("Please upload a UI screenshot to inspect.");
+      const fd = new FormData();
+      fd.append("image", selectedAuditImage);
+      fd.append("notes", $("audit-notes").value.trim());
+      fd.append("provider_config", JSON.stringify(getBaseProvider()));
+      setBusy(true, "Auditing UI screenshot with Vision AI & generating recommendations...");
+      try {
+        const res = await fetch("/api/runs/audit-image", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Screenshot audit failed");
+        await renderRun(data);
+      } catch (err) {
+        showError(err.message);
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
     const html = $("audit-html").value.trim();
     if (!html) return showError("Please paste or load existing HTML code to inspect.");
     setBusy(true, "Rendering UI in Playwright & generating quality recommendations...");

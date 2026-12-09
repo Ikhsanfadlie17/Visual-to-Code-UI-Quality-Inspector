@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, ValidationError
 from app.llm import LLMClient, LLMError
 from app.pipeline import (
     STYLE_PRESETS,
+    run_audit_image_pipeline,
     run_audit_pipeline,
     run_baseline_pipeline,
     run_polish_pipeline,
@@ -57,6 +58,27 @@ def _default_refiner_summary() -> dict[str, str]:
     }
 
 
+async def _read_validated_image(image: UploadFile) -> bytes:
+    ext = Path(image.filename or "").suffix.lower()
+    if ext not in _ALLOWED_EXTS or (image.content_type and image.content_type.lower() not in _ALLOWED_MIMES):
+        raise HTTPException(status_code=400, detail="Unsupported file type. Upload JPG, PNG, or WebP.")
+    data = await image.read(_MAX_IMAGE_BYTES + 1)
+    if len(data) > _MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="Image exceeds 10 MB limit.")
+    if not data:
+        raise HTTPException(status_code=400, detail="Empty image upload.")
+    return data
+
+
+def _parse_provider_config(raw: str | None) -> ProviderConfig:
+    if not raw:
+        return _default_provider()
+    try:
+        return ProviderConfig.model_validate_json(raw)
+    except (ValidationError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid provider_config: {exc}") from exc
+
+
 def create_app(store: RunStore | None = None, llm: LLMClient | None = None) -> FastAPI:
     app = FastAPI(title="SketchLens Studio — Visual-to-Code & UI Quality Inspector")
     run_store = store or RunStore(_ROOT / "runs")
@@ -95,26 +117,25 @@ def create_app(store: RunStore | None = None, llm: LLMClient | None = None) -> F
         notes: str = Form(""),
         provider_config: str | None = Form(None),
     ) -> RunResult:
-        ext = Path(image.filename or "").suffix.lower()
-        if ext not in _ALLOWED_EXTS or (image.content_type and image.content_type.lower() not in _ALLOWED_MIMES):
-            raise HTTPException(status_code=400, detail="Unsupported file type. Upload JPG, PNG, or WebP.")
-
-        data = await image.read(_MAX_IMAGE_BYTES + 1)
-        if len(data) > _MAX_IMAGE_BYTES:
-            raise HTTPException(status_code=413, detail="Image exceeds 10 MB limit.")
-        if not data:
-            raise HTTPException(status_code=400, detail="Empty image upload.")
-
-        if provider_config:
-            try:
-                cfg = ProviderConfig.model_validate_json(provider_config)
-            except (ValidationError, json.JSONDecodeError) as exc:
-                raise HTTPException(status_code=400, detail=f"Invalid provider_config: {exc}") from exc
-        else:
-            cfg = _default_provider()
-
+        data = await _read_validated_image(image)
+        cfg = _parse_provider_config(provider_config)
         try:
             return await run_baseline_pipeline(data, notes, cfg, run_store, llm_client)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except LLMError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    @app.post("/api/runs/audit-image", response_model=RunResult)
+    async def create_audit_image_run(
+        image: UploadFile = File(...),
+        notes: str = Form(""),
+        provider_config: str | None = Form(None),
+    ) -> RunResult:
+        data = await _read_validated_image(image)
+        cfg = _parse_provider_config(provider_config)
+        try:
+            return await run_audit_image_pipeline(data, notes, cfg, run_store, llm_client)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except LLMError as exc:

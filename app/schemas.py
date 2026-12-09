@@ -64,7 +64,7 @@ class InspectionReport(BaseModel):
     accessibility_score: int = Field(ge=0, le=35)
     visual_score: int = Field(ge=0, le=30)
     desktop_screenshot: str
-    mobile_screenshot: str
+    mobile_screenshot: str | None = None
     console_errors: list[str] = Field(default_factory=list)
     network_warnings: list[str] = Field(default_factory=list)
     desktop_overflow: bool = False
@@ -77,7 +77,7 @@ class InspectionReport(BaseModel):
 
 
 class StageOutput(BaseModel):
-    html_file: str
+    html_file: str | None = None
     provider: ProviderSummary
     latency_ms: int = Field(ge=0)
     style_preset: str | None = None
@@ -87,7 +87,7 @@ class StageOutput(BaseModel):
 
 class RunResult(BaseModel):
     run_id: str
-    mode: Literal["sketch", "audit"] = "sketch"
+    mode: Literal["sketch", "audit", "audit_image"] = "sketch"
     created_at: str
     notes: str = ""
     sketch_file: str | None = None

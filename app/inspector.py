@@ -198,6 +198,7 @@ async def _evaluate_visual_alignment(
     blueprint: Blueprint | None,
     judge_provider: ProviderConfig,
     llm: LLMClient,
+    notes: str = "",
 ) -> VisualEval:
     desktop_url = resize_image_to_data_url(desktop_png_bytes, max_side=1280)
     if blueprint is not None and sketch_data_url:
@@ -218,8 +219,9 @@ async def _evaluate_visual_alignment(
             "You are a senior UI/UX Quality Inspector auditing a rendered web interface screenshot "
             "for visual hierarchy, spacing, readability, contrast, and polish. Return JSON only."
         )
+        focus_line = f"User audit focus: {notes}\n" if notes else ""
         user = (
-            "Audit the rendered desktop UI screenshot.\n"
+            f"Audit the UI screenshot.\n{focus_line}"
             "Score `visual_score` from 0 to 30 (30 = production-ready hierarchy, spacing, contrast, polish). "
             "Provide concise `visual_feedback` and 3-6 specific, actionable `recommendations` to improve the UI."
         )
@@ -232,6 +234,43 @@ async def _evaluate_visual_alignment(
         schema=VisualEval,
         images=images,
         temperature=0.1,
+    )
+
+
+async def inspect_screenshot(
+    image_bytes: bytes,
+    notes: str,
+    screenshot_filename: str,
+    judge_provider: ProviderConfig,
+    llm: LLMClient,
+) -> InspectionReport:
+    ve = await _evaluate_visual_alignment(
+        sketch_data_url=None,
+        desktop_png_bytes=image_bytes,
+        blueprint=None,
+        judge_provider=judge_provider,
+        llm=llm,
+        notes=notes,
+    )
+    v_score = max(0, min(30, int(ve.visual_score)))
+    total = max(0, min(100, int(round(v_score / 30 * 100))))
+    return InspectionReport(
+        total_score=total,
+        structure_score=0,
+        layout_score=0,
+        accessibility_score=0,
+        visual_score=v_score,
+        desktop_screenshot=screenshot_filename,
+        mobile_screenshot=None,
+        visual_feedback=ve.visual_feedback,
+        recommendations=ve.recommendations[:12],
+        issues=[
+            InspectionIssue(
+                category="info",
+                severity="low",
+                message="Screenshot-only audit: deterministic DOM, WCAG contrast, and mobile 375px checks run after AI Revision generates HTML.",
+            )
+        ],
     )
 
 
