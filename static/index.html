@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SketchLens Studio — Visual-to-Code &amp; UI Quality Inspector</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            bg: '#0F172A',
+            card: '#1B2336',
+            muted: '#272F42',
+            fg: '#F8FAFC',
+            sub: '#94A3B8',
+            line: '#475569',
+            accent: '#22C55E',
+            danger: '#EF4444',
+          },
+          fontFamily: {
+            sans: ['"IBM Plex Sans"', 'system-ui', 'sans-serif'],
+            mono: ['"JetBrains Mono"', 'ui-monospace', 'monospace'],
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    :root {
+      color-scheme: dark;
+    }
+    body {
+      background-color: #0F172A;
+      color: #F8FAFC;
+      font-family: 'IBM Plex Sans', system-ui, sans-serif;
+    }
+    h1, h2, h3, .font-mono {
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+    }
+    button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visible {
+      outline: 2px solid #F8FAFC;
+      outline-offset: 2px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body class="min-h-dvh bg-bg text-fg antialiased">
+  <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-md focus:bg-accent focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-bg">
+    Skip to main content
+  </a>
+
+  <!-- Top Bar -->
+  <header class="sticky top-0 z-30 border-b border-line/60 bg-bg/95 backdrop-blur">
+    <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3">
+        <div class="flex h-9 w-9 items-center justify-center rounded-lg border border-accent/40 bg-card text-accent" aria-hidden="true">
+          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <path d="M3 9h18" />
+            <path d="M9 21V9" />
+          </svg>
+        </div>
+        <div>
+          <h1 class="text-base font-bold tracking-tight text-fg sm:text-lg">SketchLens Studio</h1>
+          <p class="text-xs text-sub">Visual-to-Code &amp; UI Quality Inspector Agent</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-3">
+        <span id="health-badge" role="status" aria-live="polite" class="inline-flex items-center gap-2 rounded-full border border-line bg-card px-3 py-1.5 text-xs font-medium text-sub">
+          <span id="health-dot" class="h-2 w-2 rounded-full bg-sub" aria-hidden="true"></span>
+          <span id="health-text">Checking local Ollama...</span>
+        </span>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="mx-auto max-w-7xl px-4 py-6 sm:px-6">
+    <!-- Error Alert Banner -->
+    <div id="error-banner" role="alert" class="mb-5 hidden rounded-lg border border-danger/60 bg-danger/10 px-4 py-3 text-sm text-red-200">
+      <div class="flex items-start justify-between gap-3">
+        <p id="error-text" class="leading-relaxed"></p>
+        <button id="dismiss-error" type="button" aria-label="Dismiss error" class="cursor-pointer rounded p-1 text-red-200 hover:bg-danger/20">
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      <!-- Left Control Column -->
+      <section aria-label="Input and model configuration" class="space-y-5 lg:col-span-4">
+        <!-- Mode Switcher Card -->
+        <div class="rounded-xl border border-line/70 bg-card p-4">
+          <div role="tablist" aria-label="Workflow Mode" class="grid grid-cols-2 gap-1.5 rounded-lg bg-bg p-1">
+            <button id="mode-sketch-btn" role="tab" aria-selected="true" aria-controls="panel-sketch" type="button"
+              class="cursor-pointer rounded-md bg-muted px-3 py-2 text-xs font-semibold text-fg transition-colors">
+              Sketch &rarr; UI
+            </button>
+            <button id="mode-audit-btn" role="tab" aria-selected="false" aria-controls="panel-audit" type="button"
+              class="cursor-pointer rounded-md px-3 py-2 text-xs font-semibold text-sub hover:text-fg transition-colors">
+              Audit &amp; Revise UI
+            </button>
+          </div>
+
+          <!-- Mode 1: Sketch Upload -->
+          <div id="panel-sketch" role="tabpanel" aria-labelledby="mode-sketch-btn" class="mt-4 space-y-4">
+            <div>
+              <label for="sketch-input" class="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-sub">
+                Paper Sketch Image (JPG / PNG / WebP, max 10 MB)
+              </label>
+              <label id="drop-zone" for="sketch-input"
+                class="flex min-h-[140px] cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-line bg-bg/60 p-4 text-center transition-colors hover:border-accent">
+                <svg class="mb-2 h-7 w-7 text-sub" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="17 8 12 3 7 8" />
+                  <line x1="12" y1="3" x2="12" y2="15" />
+                </svg>
+                <span id="drop-label" class="text-sm font-medium text-fg">Drop paper sketch photo or click to upload</span>
+                <span class="mt-1 text-xs text-sub">Auto-resized to max 1280px for local VRAM safety</span>
+                <input id="sketch-input" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" class="sr-only" />
+              </label>
+              <img id="sketch-preview" alt="Uploaded sketch preview" class="mt-3 hidden max-h-44 w-full rounded-lg border border-line object-contain bg-bg" />
+            </div>
+
+            <div>
+              <label for="sketch-notes" class="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-sub">
+                Optional Context Notes
+              </label>
+              <textarea id="sketch-notes" rows="2" placeholder="e.g. Monthly sales dashboard, 4 KPI cards on top, revenue line chart in center"
+                class="w-full rounded-lg border border-line bg-bg px-3 py-2 text-sm text-fg placeholder:text-sub/70"></textarea>
+            </div>
+
+            <button id="run-baseline-btn" type="button"
+              class="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-bg transition-colors hover:bg-green-400 disabled:cursor-not-allowed disabled:opacity-50">
+              <svg class="h-4 w-4" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+              <span>Generate Baseline &amp; Inspect</span>
+            </button>
+          </div>
+
+          <!-- Mode 2: Audit Existing HTML -->
+          <div id="panel-audit" role="tabpanel" aria-labelledby="mode-audit-btn" class="mt-4 hidden space-y-4">
+            <div>
+              <div class="mb-1.5 flex items-center justify-between gap-2">
+                <label for="audit-html" class="block text-xs font-semibold uppercase tracking-wider text-sub">
+                  Existing UI HTML Code
+                </label>
+                <label for="audit-file" class="cursor-pointer text-xs font-medium text-accent hover:underline">
+                  Load .html file
+                </label>
+                <input id="audit-file" type="file" accept=".html,.htm,text/html" class="sr-only" />
+              </div>
+              <textarea id="audit-html" rows="6" placeholder="<!DOCTYPE html><html>...</html>"
+                class="w-full rounded-lg border border-line bg-bg p-3 font-mono text-xs text-fg placeholder:text-sub/70"></textarea>
+            </div>
+
+            <div>
+              <label for="audit-notes" class="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-sub">
+                Audit Focus (Optional)
+              </label>
+              <input id="audit-notes" type="text" placeholder="e.g. Check mobile layout, WCAG contrast, and visual polish"
+                class="w-full rounded-lg border border-line bg-bg px-3 py-2 text-sm text-fg placeholder:text-sub/70" />
+            </div>
+
+            <button id="run-audit-btn" type="button"
+              class="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-bg transition-colors hover:bg-green-400 disabled:cursor-not-allowed disabled:opacity-50">
+              <svg class="h-4 w-4" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <span>Inspect UI &amp; Get Recommendations</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Model Providers Config -->
+        <details class="rounded-xl border border-line/70 bg-card p-4" open>
+          <summary class="cursor-pointer list-none font-mono text-xs font-semibold uppercase tracking-wider text-fg">
+            Baseline &amp; Inspector Model (Fixed Judge)
+          </summary>
+          <div class="mt-3 space-y-3">
+            <div>
+              <label for="base-url" class="mb-1 block text-xs text-sub">OpenAI-Compatible Base URL</label>
+              <input id="base-url" type="url" value="http://localhost:11434/v1"
+                class="w-full rounded-lg border border-line bg-bg px-3 py-2 font-mono text-xs text-fg" />
+            </div>
+            <div>
+              <label for="base-model" class="mb-1 block text-xs text-sub">Model Name</label>
+              <input id="base-model" type="text" value="qwen3.5:9b"
+                class="w-full rounded-lg border border-line bg-bg px-3 py-2 font-mono text-xs text-fg" />
+            </div>
+            <div>
+              <label for="base-key" class="mb-1 block text-xs text-sub">API Key (kept in memory only)</label>
+              <input id="base-key" type="password" value="ollama" autocomplete="off"
+                class="w-full rounded-lg border border-line bg-bg px-3 py-2 font-mono text-xs text-fg" />
+            </div>
+          </div>
+        </details>
+
+        <!-- Step 2: Polish / Revise with Another AI -->
+        <div class="rounded-xl border border-line/70 bg-card p-4 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="text-xs font-semibold uppercase tracking-wider text-fg">Step 2: Polish / Revise with Another AI</h2>
+            <span class="rounded bg-muted px-2 py-0.5 font-mono text-[11px] text-sub">Layout Locked</span>
+          </div>
+
+          <div>
+            <label for="refiner-preset" class="mb-1 block text-xs text-sub">Provider Quick Fill</label>
+            <select id="refiner-preset" class="w-full rounded-lg border border-line bg-bg px-3 py-2 text-xs text-fg">
+              <option value="ollama">Local Ollama (e.g. qwen3.5:9b / gemma4)</option>
+              <option value="gemini">Google Gemini (OpenAI-Compatible)</option>
+              <option value="openrouter">OpenRouter (Any Model)</option>
+              <option value="custom">Custom OpenAI-Compatible Endpoint</option>
+            </select>
+          </div>
+
+          <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div>
+              <label for="refiner-url" class="mb-1 block text-xs text-sub">Refiner Base URL</label>
+              <input id="refiner-url" type="url" value="http://localhost:11434/v1"
+                class="w-full rounded-lg border border-line bg-bg px-3 py-2 font-mono text-xs text-fg" />
+            </div>
+            <div>
+              <label for="refiner-model" class="mb-1 block text-xs text-sub">Refiner Model</label>
+              <input id="refiner-model" type="text" value="qwen3.5:9b"
+                class="w-full rounded-lg border border-line bg-bg px-3 py-2 font-mono text-xs text-fg" />
+            </div>
+          </div>
+
+          <div>
+            <label for="refiner-key" class="mb-1 block text-xs text-sub">Refiner API Key (never saved to disk)</label>
+            <input id="refiner-key" type="password" placeholder="Optional for Ollama; required for Gemini/OpenRouter" autocomplete="off"
+              class="w-full rounded-lg border border-line bg-bg px-3 py-2 font-mono text-xs text-fg placeholder:text-sub/70" />
+          </div>
+
+          <div>
+            <label for="style-preset" class="mb-1 block text-xs text-sub">Design System Preset (ui-ux-pro-max)</label>
+            <select id="style-preset" class="w-full rounded-lg border border-line bg-bg px-3 py-2 text-xs text-fg">
+              <option value="clean_saas">Clean SaaS (Light)</option>
+              <option value="executive_slate">Executive Slate (Dark)</option>
+              <option value="minimal_editorial">Minimal Editorial</option>
+            </select>
+          </div>
+
+          <div>
+            <label for="polish-extra" class="mb-1 block text-xs text-sub">Extra Revision Instructions (Optional)</label>
+            <input id="polish-extra" type="text" placeholder="e.g. Make KPI numbers larger, use teal accents"
+              class="w-full rounded-lg border border-line bg-bg px-3 py-2 text-xs text-fg placeholder:text-sub/70" />
+          </div>
+
+          <button id="run-polish-btn" type="button" disabled
+            class="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-accent bg-accent/15 px-4 py-2.5 text-sm font-semibold text-accent transition-colors hover:bg-accent hover:text-bg disabled:cursor-not-allowed disabled:opacity-40">
+            <svg class="h-4 w-4" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2Z"/></svg>
+            <span id="polish-btn-label">Polish with Another AI</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Right Workspace Column -->
+      <section aria-label="Inspection results and live preview" class="space-y-5 lg:col-span-8">
+        <!-- Empty State -->
+        <div id="empty-state" class="flex min-h-[420px] flex-col items-center justify-center rounded-xl border border-line/70 bg-card p-8 text-center">
+          <div class="mb-4 flex h-12 w-12 items-center justify-center rounded-xl border border-line bg-muted text-accent" aria-hidden="true">
+            <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M12 20h9" />
+              <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+            </svg>
+          </div>
+          <h2 class="text-base font-semibold text-fg">Ready to Inspect &amp; Build</h2>
+          <p class="mt-2 max-w-md text-sm leading-relaxed text-sub">
+            Upload a hand-drawn paper UI sketch to generate a faithful HTML baseline, or switch to
+            <strong class="text-fg">Audit &amp; Revise UI</strong> to inspect existing HTML and apply AI-assisted fixes.
+          </p>
+        </div>
+
+        <!-- Loading State -->
+        <div id="loading-state" role="status" aria-live="polite" class="hidden rounded-xl border border-line/70 bg-card p-8 text-center">
+          <div class="mx-auto mb-4 h-9 w-9 animate-spin rounded-full border-2 border-line border-t-accent" aria-hidden="true"></div>
+          <h2 id="loading-title" class="text-sm font-semibold text-fg">Running pipeline...</h2>
+          <p id="loading-sub" class="mt-1 text-xs text-sub">Local vision models + Playwright render may take 20-90 seconds.</p>
+        </div>
+
+        <!-- Results Container -->
+        <div id="results-area" class="hidden space-y-5">
+          <!-- Structural Drift Warning Banner -->
+          <div id="drift-banner" role="alert" class="hidden rounded-xl border border-danger/70 bg-danger/10 p-4 text-sm text-red-200">
+            <div class="flex items-start gap-3">
+              <svg class="mt-0.5 h-5 w-5 shrink-0 text-danger" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+              <div>
+                <h3 class="font-mono text-xs font-bold uppercase tracking-wider text-red-200">Structural Drift Warning</h3>
+                <p id="drift-text" class="mt-1 text-xs leading-relaxed text-red-100"></p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Score Summary Strip -->
+          <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div class="rounded-xl border border-line/70 bg-card p-4">
+              <p class="text-xs font-medium text-sub">Baseline Score</p>
+              <div class="mt-1 flex items-baseline gap-2">
+                <span id="score-baseline" class="font-mono text-3xl font-bold tabular-nums text-fg">--</span>
+                <span class="text-xs text-sub">/ 100</span>
+              </div>
+              <p id="meta-baseline" class="mt-2 truncate font-mono text-[11px] text-sub"></p>
+            </div>
+
+            <div class="rounded-xl border border-line/70 bg-card p-4">
+              <p class="text-xs font-medium text-sub">Polished / Revised Score</p>
+              <div class="mt-1 flex items-baseline gap-2">
+                <span id="score-polished" class="font-mono text-3xl font-bold tabular-nums text-accent">--</span>
+                <span id="score-delta" class="hidden rounded px-1.5 py-0.5 font-mono text-xs font-semibold tabular-nums"></span>
+              </div>
+              <p id="meta-polished" class="mt-2 truncate font-mono text-[11px] text-sub">Not polished yet</p>
+            </div>
+
+            <div class="rounded-xl border border-line/70 bg-card p-4">
+              <p class="mb-2 text-xs font-medium text-sub">Active Stage Breakdown</p>
+              <dl id="score-breakdown" class="grid grid-cols-2 gap-x-3 gap-y-1.5 font-mono text-xs tabular-nums"></dl>
+            </div>
+          </div>
+
+          <!-- Output Tabs & Controls -->
+          <div class="rounded-xl border border-line/70 bg-card">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-line/60 px-4 py-3">
+              <div role="tablist" aria-label="Result views" class="flex flex-wrap gap-1.5">
+                <button data-view="preview" type="button" class="view-tab cursor-pointer rounded-md bg-muted px-3 py-1.5 text-xs font-semibold text-fg">Live Preview</button>
+                <button data-view="shots" type="button" class="view-tab cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold text-sub hover:text-fg">Screenshots</button>
+                <button data-view="report" type="button" class="view-tab cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold text-sub hover:text-fg">Recommendations &amp; Audit</button>
+                <button data-view="code" type="button" class="view-tab cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold text-sub hover:text-fg">HTML &amp; Blueprint</button>
+              </div>
+
+              <div class="flex items-center gap-2">
+                <button id="vp-desktop-btn" type="button" class="cursor-pointer rounded border border-line bg-muted px-2.5 py-1 font-mono text-[11px] text-fg">1440px</button>
+                <button id="vp-mobile-btn" type="button" class="cursor-pointer rounded border border-line bg-bg px-2.5 py-1 font-mono text-[11px] text-sub">375px</button>
+              </div>
+            </div>
+
+            <!-- View 1: Live Sandboxed Preview -->
+            <div id="view-preview" class="p-4">
+              <div id="preview-grid" class="grid grid-cols-1 gap-4">
+                <div>
+                  <div class="mb-2 flex items-center justify-between">
+                    <span class="font-mono text-xs font-semibold text-sub">Baseline Render (sandboxed)</span>
+                    <div class="flex gap-2">
+                      <button id="copy-baseline-btn" type="button" class="cursor-pointer rounded border border-line px-2.5 py-1 text-xs text-fg hover:bg-muted">Copy HTML</button>
+                      <button id="dl-baseline-btn" type="button" class="cursor-pointer rounded border border-line px-2.5 py-1 text-xs text-fg hover:bg-muted">Download</button>
+                    </div>
+                  </div>
+                  <div class="overflow-x-auto rounded-lg border border-line bg-white">
+                    <iframe id="iframe-baseline" title="Baseline UI Preview" sandbox="allow-scripts" class="h-[520px] w-full border-0 transition-all"></iframe>
+                  </div>
+                </div>
+
+                <div id="polished-preview-wrap" class="hidden">
+                  <div class="mb-2 flex items-center justify-between">
+                    <span class="font-mono text-xs font-semibold text-accent">Polished / Revised Render (sandboxed)</span>
+                    <div class="flex gap-2">
+                      <button id="copy-polished-btn" type="button" class="cursor-pointer rounded border border-accent/60 px-2.5 py-1 text-xs text-accent hover:bg-accent/15">Copy HTML</button>
+                      <button id="dl-polished-btn" type="button" class="cursor-pointer rounded border border-accent/60 px-2.5 py-1 text-xs text-accent hover:bg-accent/15">Download</button>
+                    </div>
+                  </div>
+                  <div class="overflow-x-auto rounded-lg border border-accent/60 bg-white">
+                    <iframe id="iframe-polished" title="Polished UI Preview" sandbox="allow-scripts" class="h-[520px] w-full border-0 transition-all"></iframe>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- View 2: Playwright Screenshots & Original Sketch -->
+            <div id="view-shots" class="hidden p-4">
+              <div id="shots-grid" class="grid grid-cols-1 gap-4 md:grid-cols-2"></div>
+            </div>
+
+            <!-- View 3: Actionable Recommendations & Issues -->
+            <div id="view-report" class="hidden space-y-4 p-4">
+              <div>
+                <h3 class="text-xs font-semibold uppercase tracking-wider text-accent">Actionable Improvement Recommendations</h3>
+                <ul id="recs-list" class="mt-2 space-y-2 text-sm text-fg"></ul>
+              </div>
+              <div>
+                <h3 class="text-xs font-semibold uppercase tracking-wider text-sub">Visual Critique</h3>
+                <p id="visual-feedback" class="mt-1.5 rounded-lg border border-line/60 bg-bg p-3 text-sm leading-relaxed text-fg"></p>
+              </div>
+              <div>
+                <h3 class="text-xs font-semibold uppercase tracking-wider text-sub">Deterministic &amp; Accessibility Findings</h3>
+                <ul id="issues-list" class="mt-2 space-y-2 text-xs"></ul>
+              </div>
+            </div>
+
+            <!-- View 4: HTML & Blueprint JSON -->
+            <div id="view-code" class="hidden space-y-4 p-4">
+              <div id="blueprint-wrap">
+                <h3 class="mb-2 text-xs font-semibold uppercase tracking-wider text-sub">Locked Layout Blueprint JSON</h3>
+                <pre id="blueprint-code" class="max-h-64 overflow-auto rounded-lg border border-line/60 bg-bg p-3 font-mono text-xs text-fg"></pre>
+              </div>
+              <div>
+                <h3 class="mb-2 text-xs font-semibold uppercase tracking-wider text-sub">Latest HTML Source</h3>
+                <pre id="html-code" class="max-h-96 overflow-auto rounded-lg border border-line/60 bg-bg p-3 font-mono text-xs text-fg"></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

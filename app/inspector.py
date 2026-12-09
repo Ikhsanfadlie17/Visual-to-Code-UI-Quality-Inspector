@@ -95,7 +95,10 @@ _DOM_AUDIT_JS = """() => {
     }
   });
   document.querySelectorAll('button').forEach((btn) => {
-    const name = (btn.innerText || btn.getAttribute('aria-label') || btn.getAttribute('title') || '').trim();
+    const name = (btn.innerText || '').trim()
+      || (btn.textContent || '').trim()
+      || (btn.getAttribute('aria-label') || '').trim()
+      || (btn.getAttribute('title') || '').trim();
     if (!name) a11yIssues.push('Button missing accessible text or aria-label');
   });
   document.querySelectorAll('input,select,textarea').forEach((inp) => {

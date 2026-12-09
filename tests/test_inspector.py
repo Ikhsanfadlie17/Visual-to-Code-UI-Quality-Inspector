@@ -76,7 +76,9 @@ def test_playwright_inspect_detects_overflow_contrast_and_missing_id(tmp_path: P
 
 def test_playwright_audit_mode_without_blueprint_returns_recommendations(tmp_path: Path):
     html = """<!DOCTYPE html><html><body style="background:#0F172A;color:#F8FAFC;margin:0">
-      <main style="padding:16px"><h1>Clean Dashboard</h1><button aria-label="Refresh">Refresh</button></main>
+      <main style="padding:16px"><h1>Clean Dashboard</h1><button aria-label="Close">
+        <svg width="16" height="16"></svg>
+      </button></main>
     </body></html>"""
     report = asyncio.run(
         inspect_html(
