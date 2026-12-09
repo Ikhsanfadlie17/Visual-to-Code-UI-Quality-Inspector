@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import io
 import json
@@ -164,8 +165,9 @@ def _to_ollama_messages(messages: list[dict]) -> list[dict]:
 
 
 class LLMClient:
-    def __init__(self, timeout_seconds: float = 240.0):
+    def __init__(self, timeout_seconds: float = 240.0, retry_delays: tuple[float, ...] = (2.0, 4.0)):
         self.timeout_seconds = timeout_seconds
+        self.retry_delays = retry_delays
 
     async def _complete_ollama(self, provider: ProviderConfig, messages: list[dict], temperature: float) -> str:
         # Ollama /v1 ignores num_ctx and defaults to 32K (spilling 9B models to CPU on 8 GB GPUs);
@@ -207,19 +209,29 @@ class LLMClient:
             timeout=self.timeout_seconds,
         )
         try:
-            resp = await client.chat.completions.create(
-                model=provider.model,
-                messages=messages,
-                temperature=temperature,
-            )
-        except APITimeoutError as exc:
-            raise LLMError(f"Model request timed out ({provider.model}): {exc}", status_code=504) from exc
-        except BadRequestError:
-            raise
-        except (APIConnectionError, APIStatusError) as exc:
-            raise LLMError(f"Model request failed ({provider.model}): {exc}", status_code=502) from exc
+            for attempt in range(len(self.retry_delays) + 1):
+                try:
+                    resp = await client.chat.completions.create(
+                        model=provider.model,
+                        messages=messages,
+                        temperature=temperature,
+                    )
+                    break
+                except APITimeoutError as exc:
+                    raise LLMError(f"Model request timed out ({provider.model}): {exc}", status_code=504) from exc
+                except BadRequestError:
+                    raise
+                except APIStatusError as exc:
+                    if exc.status_code in (429, 503) and attempt < len(self.retry_delays):
+                        await asyncio.sleep(self.retry_delays[attempt])
+                        continue
+                    raise LLMError(f"Model request failed ({provider.model}): {exc}", status_code=502) from exc
+                except APIConnectionError as exc:
+                    raise LLMError(f"Model request failed ({provider.model}): {exc}", status_code=502) from exc
         finally:
             await client.close()
+        if not resp.choices:
+            raise LLMError(f"Model returned empty choices ({provider.model})", status_code=502)
         return (resp.choices[0].message.content or "").strip()
 
     async def chat_json(

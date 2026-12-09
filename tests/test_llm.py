@@ -2,7 +2,7 @@ import asyncio
 import io
 import httpx
 import pytest
-from openai import BadRequestError
+from openai import APIStatusError, BadRequestError
 from PIL import Image
 from pydantic import BaseModel
 
@@ -155,3 +155,56 @@ def test_extract_html_handles_truncated_fragment_and_leading_prose():
     prose = "The <html> tag is below:\n<!DOCTYPE html><html><body><script>const x='</html>';</script><p>End</p></body></html>"
     extracted = extract_html_document(prose)
     assert extracted.startswith("<!DOCTYPE html>") and "<p>End</p>" in extracted and extracted.endswith("</html>")
+
+
+def test_openai_complete_retries_transient_503_and_does_not_retry_401(monkeypatch):
+    attempts = {"n": 0}
+
+    class _FakeMsg:
+        content = "<!DOCTYPE html><html><body>Recovered</body></html>"
+
+    class _FakeChoice:
+        message = _FakeMsg()
+
+    class _FakeResp:
+        choices = [_FakeChoice()]
+
+    class _FakeCompletions:
+        async def create(self, **kwargs):
+            attempts["n"] += 1
+            if attempts["n"] < 3:
+                req = httpx.Request("POST", "https://api.example/v1/chat/completions")
+                resp = httpx.Response(503, request=req)
+                raise APIStatusError("overloaded", response=resp, body=None)
+            return _FakeResp()
+
+    class _FakeClient:
+        def __init__(self, **kwargs):
+            self.chat = type("C", (), {"completions": _FakeCompletions()})()
+        async def close(self):
+            pass
+
+    monkeypatch.setattr("app.llm.AsyncOpenAI", _FakeClient)
+    cfg = ProviderConfig(base_url="https://api.example/v1", model="gemini-4-hydrogen", api_key="k")
+    html, _ = asyncio.run(LLMClient(retry_delays=(0.0, 0.0)).chat_html(cfg, "sys", "usr"))
+    assert "Recovered" in html and attempts["n"] == 3
+
+    auth_attempts = {"n": 0}
+
+    class _AuthFailCompletions:
+        async def create(self, **kwargs):
+            auth_attempts["n"] += 1
+            req = httpx.Request("POST", "https://api.example/v1/chat/completions")
+            resp = httpx.Response(401, request=req)
+            raise APIStatusError("unauthorized", response=resp, body=None)
+
+    class _AuthFailClient:
+        def __init__(self, **kwargs):
+            self.chat = type("C", (), {"completions": _AuthFailCompletions()})()
+        async def close(self):
+            pass
+
+    monkeypatch.setattr("app.llm.AsyncOpenAI", _AuthFailClient)
+    with pytest.raises(LLMError) as exc_info:
+        asyncio.run(LLMClient(retry_delays=(0.0, 0.0)).chat_html(cfg, "sys", "usr"))
+    assert exc_info.value.status_code == 502 and auth_attempts["n"] == 1
