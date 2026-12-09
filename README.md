@@ -18,6 +18,10 @@ Small local Vision-Language Models (such as `qwen3.5:9b` on an 8 GB VRAM GPU) st
    - For HTML: Playwright + VLM audits Layout/Runtime (35%), WCAG Accessibility (35%), and Visual/UX Quality (30%) and generates concrete **Actionable Recommendations**.
    - For UI Screenshots: Vision AI audits hierarchy, spacing, readability, and contrast, producing concrete **Actionable Recommendations** — then clicking **Revise Automatically with AI** generates the upgraded HTML and runs the full Playwright + VLM audit *Before vs After*.
 
+3. **One-Click Framework Export:**
+   - **Next.js (`app/page.tsx`):** Converts the latest verified HTML into a TypeScript Client Component (`"use client";`, `useState`, `chart.js/auto`, Tailwind CSS).
+   - **Google Apps Script (`.zip`):** Exports a ready-to-deploy `HtmlService` project folder (`appsscript.json`, `Code.gs` with `doGet()`/`include()`/`getDashboardData()`, `index.html`, `styles.html`, `scripts.html` with dual-mode `google.script.run` loader, and `README_GAS.md`).
+
 ## Quickstart (Windows / Local)
 
 ```powershell

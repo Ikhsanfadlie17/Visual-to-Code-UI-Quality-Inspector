@@ -23,6 +23,13 @@ class _StubLLM:
                 layout_type="grid",
                 regions=[BlueprintRegion(id="main", role="card", position="center", label="Main")],
             )
+        if schema.__name__ == "AppsScriptBundle":
+            return schema(
+                code_gs="function doGet() {}",
+                index_html="<!DOCTYPE html><html><body>OK</body></html>",
+                styles_html="<style></style>",
+                scripts_html="<script></script>",
+            )
         return schema(visual_score=18, visual_feedback="Aligned", recommendations=["Tighten padding"])
 
     async def chat_html(
@@ -194,3 +201,18 @@ def test_api_audit_image_endpoint_and_revise(tmp_path: Path):
 
     bad_target = client.post(f"/api/runs/{body['run_id']}/export", json={"target": "unknown"})
     assert bad_target.status_code == 400
+
+    gas = client.post(
+        f"/api/runs/{body['run_id']}/export",
+        json={
+            "target": "apps_script",
+            "provider_config": {"base_url": "https://api.example/v1", "model": "gemini", "api_key": "sk-gas2"},
+        },
+    )
+    assert gas.status_code == 200
+    gas_body = gas.json()
+    assert gas_body["filename"] == "apps-script-dashboard.zip"
+    assert "Code.gs" in gas_body["files"]
+    assert "sk-gas2" not in json.dumps(gas_body)
+    dl = client.get(gas_body["download_url"])
+    assert dl.status_code == 200 and len(dl.content) > 100

@@ -96,3 +96,10 @@ class RunResult(BaseModel):
     blueprint: Blueprint | None = None
     baseline: StageOutput
     polished: StageOutput | None = None
+
+
+class AppsScriptBundle(BaseModel):
+    code_gs: str = Field(..., min_length=1)
+    index_html: str = Field(..., min_length=1)
+    styles_html: str = Field(..., min_length=1)
+    scripts_html: str = Field(..., min_length=1)

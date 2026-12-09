@@ -1,10 +1,12 @@
+import io
 import json
 import time
+import zipfile
 from datetime import datetime, timezone
 
 from app.inspector import inspect_html, inspect_screenshot
 from app.llm import LLMClient, _is_ollama_url, resize_image_to_data_url
-from app.schemas import Blueprint, ProviderConfig, RunResult, StageOutput
+from app.schemas import AppsScriptBundle, Blueprint, ProviderConfig, RunResult, StageOutput
 from app.storage import RunStore
 
 STYLE_PRESETS: dict[str, dict[str, str]] = {
@@ -348,8 +350,51 @@ EXPORT_TARGETS: dict[str, dict[str, str]] = {
         "name": "Next.js (App Router TSX)",
         "filename": "page.tsx",
         "artifact": "export_nextjs.tsx",
-    }
+    },
+    "apps_script": {
+        "name": "Google Apps Script (HtmlService Bundle)",
+        "filename": "apps-script-dashboard.zip",
+        "artifact": "apps-script-dashboard.zip",
+    },
 }
+
+_GAS_MANIFEST_JSON = json.dumps(
+    {
+        "timeZone": "Asia/Jakarta",
+        "dependencies": {},
+        "exceptionLogging": "STACKDRIVER",
+        "runtimeVersion": "V8",
+        "webapp": {"executeAs": "USER_DEPLOYING", "access": "ANYONE_ANONYMOUS"},
+    },
+    indent=2,
+)
+
+_GAS_README = """# Google Apps Script Dashboard Bundle
+
+## Folder Structure
+- `appsscript.json` — Manifest (Asia/Jakarta, V8 runtime, Web App config)
+- `Code.gs` — Server-side `doGet()`, `include()`, and `getDashboardData(filters)` reading Google Sheets
+- `index.html` — Main HTML template loading `styles.html` and `scripts.html`
+- `styles.html` — Custom CSS & theme tokens
+- `scripts.html` — Chart.js/UI logic with dual-mode loader (`google.script.run` in GAS, sample data locally)
+
+## Quick Deploy
+### Option A — Apps Script Editor (Browser)
+1. Open your Google Sheet → **Extensions → Apps Script**.
+2. Paste `Code.gs` into `Code.gs`.
+3. Create HTML files named `index`, `styles`, and `scripts` and paste the contents of `index.html`, `styles.html`, and `scripts.html`.
+4. Adjust the Sheet name & columns in `getDashboardData()` inside `Code.gs`.
+5. Click **Deploy → New deployment → Web app**.
+
+### Option B — `clasp` CLI
+```bash
+npm install -g @google/clasp
+clasp login
+cd apps-script-dashboard
+clasp create --type webapp --title "Dashboard"
+clasp push
+```
+"""
 
 
 async def export_run_code(
@@ -371,6 +416,67 @@ async def export_run_code(
     meta = EXPORT_TARGETS[target]
 
     t0 = time.perf_counter()
+
+    if target == "apps_script":
+        gas_sys = (
+            "You are a Senior Google Apps Script & Data Analytics Engineer. Convert a standalone HTML + Tailwind CSS "
+            "dashboard into a clean multi-file Google Apps Script HtmlService Web App (`Code.gs`, `index.html`, "
+            "`styles.html`, `scripts.html`). Return JSON only matching the requested schema."
+        )
+        gas_user = (
+            "Convert this HTML dashboard into a production-ready Google Apps Script project matching this JSON schema:\n"
+            f"{json.dumps(AppsScriptBundle.model_json_schema())}\n\n"
+            "Strict Google Apps Script requirements:\n"
+            "1. `code_gs`: Include `doGet()` using `HtmlService.createTemplateFromFile('index').evaluate()` with "
+            "`.addMetaTag('viewport', 'width=device-width, initial-scale=1')` and "
+            "`.setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)`, helper `include(filename)`, and "
+            "`getDashboardData(filters)` with a clean `SpreadsheetApp.getActiveSpreadsheet()` template returning the "
+            "exact JSON data structure needed by all KPIs/charts/tables in the UI.\n"
+            "2. `index_html`: Complete HTML shell keeping HTTPS Tailwind & Chart.js CDNs, all Tailwind layout classes, "
+            "SVG icons, WCAG contrast, and ARIA labels. Include `<?!= include('styles'); ?>` in `<head>` and "
+            "`<?!= include('scripts'); ?>` before `</body>`. Every interactive button/menu MUST be `<button type=\"button\">` "
+            "(no `<a href=\"#\">` links that break inside GAS iframes).\n"
+            "3. `styles_html`: Wrapped in `<style>...</style>` containing all custom CSS/font styles.\n"
+            "4. `scripts_html`: Wrapped in `<script>...</script>` with a dual-mode data loader: when running in GAS "
+            "(`typeof google !== 'undefined' && google.script && google.script.run`), call "
+            "`google.script.run.withSuccessHandler(renderDashboard).withFailureHandler(handleError).getDashboardData(filters)`; "
+            "otherwise fall back to sample data so local preview still works.\n\n"
+            f"Source HTML ({source_file}):\n{source_html}"
+        )
+        bundle = await llm.chat_json(
+            provider=provider,
+            system_prompt=gas_sys,
+            user_prompt=gas_user,
+            schema=AppsScriptBundle,
+            temperature=0.15,
+        )
+        files = {
+            "appsscript.json": _GAS_MANIFEST_JSON,
+            "Code.gs": bundle.code_gs,
+            "index.html": bundle.index_html,
+            "styles.html": bundle.styles_html,
+            "scripts.html": bundle.scripts_html,
+            "README_GAS.md": _GAS_README,
+        }
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for fname, content in files.items():
+                zf.writestr(f"apps-script-dashboard/{fname}", content)
+        store.save_bytes(run_id, meta["artifact"], buf.getvalue())
+
+        return {
+            "run_id": run_id,
+            "target": target,
+            "name": meta["name"],
+            "filename": meta["filename"],
+            "artifact": meta["artifact"],
+            "source_html": source_file,
+            "files": files,
+            "download_url": f"/api/runs/{run_id}/artifacts/{meta['artifact']}",
+            "provider": provider.to_summary().model_dump(),
+            "latency_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
     system_prompt = (
         "You are a Senior Next.js & TypeScript Frontend Engineer. Convert a verified standalone HTML + Tailwind CSS "
         "page into a clean, idiomatic Next.js App Router Client Component (`page.tsx`). Return ONLY valid TSX code."

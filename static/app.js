@@ -7,6 +7,8 @@
   let baselineHtml = "";
   let polishedHtml = "";
   let exportedNextjs = "";
+  let exportedGasFiles = {};
+  let activeGasFile = "Code.gs";
   let selectedFile = null;
   let selectedAuditImage = null;
 
@@ -295,10 +297,15 @@
     }
     $("html-code").textContent = polishedHtml || baselineHtml || "No HTML generated yet — click 'Revise Automatically with AI' to generate revised HTML from this screenshot.";
     exportedNextjs = "";
+    exportedGasFiles = {};
     $("nextjs-code").classList.add("hidden");
     $("copy-nextjs-btn").classList.add("hidden");
     $("dl-nextjs-btn").classList.add("hidden");
     $("export-nextjs-btn").disabled = !(polishedHtml || baselineHtml);
+    $("gas-preview-wrap").classList.add("hidden");
+    $("copy-gas-btn").classList.add("hidden");
+    $("dl-gas-btn").classList.add("hidden");
+    $("export-gas-btn").disabled = !(polishedHtml || baselineHtml);
   }
 
   function downloadHtml(filename, content) {
@@ -522,6 +529,58 @@
   });
   $("copy-nextjs-btn").addEventListener("click", (e) => copyHtml(e.currentTarget, exportedNextjs));
   $("dl-nextjs-btn").addEventListener("click", () => downloadHtml("page.tsx", exportedNextjs));
+
+  function selectGasFile(fname) {
+    activeGasFile = fname;
+    $("gas-code").textContent = exportedGasFiles[fname] || "";
+    $("gas-file-tabs").querySelectorAll("button").forEach((b) => {
+      const active = b.dataset.fname === fname;
+      b.className = active
+        ? "cursor-pointer rounded bg-muted px-2.5 py-1 font-mono text-xs font-semibold text-fg"
+        : "cursor-pointer rounded border border-line/60 px-2.5 py-1 font-mono text-xs text-sub hover:text-fg";
+    });
+  }
+
+  $("export-gas-btn").addEventListener("click", async () => {
+    clearError();
+    if (!currentRun) return;
+    const refiner = getRefinerProvider();
+    const provider = (refiner.base_url && refiner.model) ? refiner : getBaseProvider();
+    const btn = $("export-gas-btn");
+    btn.disabled = true;
+    btn.textContent = "Generating Apps Script bundle...";
+    try {
+      const res = await fetch(`/api/runs/${currentRun.run_id}/export`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target: "apps_script", provider_config: provider }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Export to Google Apps Script failed");
+      exportedGasFiles = data.files || {};
+      const tabs = $("gas-file-tabs");
+      tabs.innerHTML = "";
+      Object.keys(exportedGasFiles).forEach((fname) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.dataset.fname = fname;
+        b.textContent = fname;
+        b.addEventListener("click", () => selectGasFile(fname));
+        tabs.appendChild(b);
+      });
+      selectGasFile(exportedGasFiles["Code.gs"] ? "Code.gs" : Object.keys(exportedGasFiles)[0]);
+      $("gas-preview-wrap").classList.remove("hidden");
+      $("copy-gas-btn").classList.remove("hidden");
+      $("dl-gas-btn").href = data.download_url;
+      $("dl-gas-btn").classList.remove("hidden");
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Export Apps Script (.zip)";
+    }
+  });
+  $("copy-gas-btn").addEventListener("click", (e) => copyHtml(e.currentTarget, exportedGasFiles[activeGasFile] || ""));
 
   loadHealth();
 })();

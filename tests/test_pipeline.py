@@ -1,5 +1,6 @@
 import asyncio
 import io
+import zipfile
 from pathlib import Path
 from PIL import Image
 
@@ -151,3 +152,40 @@ def test_export_run_to_nextjs_uses_polished_when_present(tmp_path: Path):
     assert "Polished" in llm.export_prompts[-1]
     assert (tmp_path / run.run_id / "export_nextjs.tsx").exists()
     assert "sk-exp" not in str(exported)
+
+
+def test_export_run_to_apps_script_creates_structured_zip_bundle(tmp_path: Path):
+    store = RunStore(tmp_path)
+
+    class _GasLLM(_FakeLLM):
+        async def chat_json(self, provider, system_prompt, user_prompt, schema, images=None, temperature=0.2):
+            if schema.__name__ == "AppsScriptBundle":
+                return schema(
+                    code_gs="function doGet() { return HtmlService.createTemplateFromFile('index').evaluate(); }",
+                    index_html="<!DOCTYPE html><html><head><?!= include('styles'); ?></head><body><?!= include('scripts'); ?></body></html>",
+                    styles_html="<style>body{margin:0}</style>",
+                    scripts_html="<script>console.log('ready');</script>",
+                )
+            return await super().chat_json(provider, system_prompt, user_prompt, schema, images, temperature)
+
+    llm = _GasLLM()
+    base_cfg = ProviderConfig(base_url="http://localhost:11434/v1", model="qwen3.5:9b")
+    ref_cfg = ProviderConfig(base_url="https://api.other/v1", model="gemini-2.5-flash", api_key="sk-gas")
+
+    run = asyncio.run(run_baseline_pipeline(_sketch_bytes(), "Sales", base_cfg, store, llm))
+    exported = asyncio.run(export_run_code(run.run_id, "apps_script", ref_cfg, store, llm))
+
+    assert "apps_script" in EXPORT_TARGETS
+    assert exported["filename"] == "apps-script-dashboard.zip"
+    assert set(exported["files"]) >= {"appsscript.json", "Code.gs", "index.html", "styles.html", "scripts.html", "README_GAS.md"}
+    assert "sk-gas" not in str(exported)
+
+    zip_path = tmp_path / run.run_id / "apps-script-dashboard.zip"
+    assert zip_path.exists()
+    with zipfile.ZipFile(zip_path) as zf:
+        names = set(zf.namelist())
+        assert "apps-script-dashboard/Code.gs" in names
+        assert "apps-script-dashboard/index.html" in names
+        assert "apps-script-dashboard/appsscript.json" in names
+        assert "apps-script-dashboard/styles.html" in names
+        assert "apps-script-dashboard/scripts.html" in names
